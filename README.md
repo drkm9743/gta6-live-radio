@@ -1,0 +1,156 @@
+# GTA VI Live Radio
+
+**An internet radio stream, played by the game as one of its own stations.** Get in a car, tune to the
+station and the stream plays inside the game's own audio. The game still treats it as its radio: volume,
+muffled sound inside the car, and it pauses when you change station or leave the car. Optionally, the
+station's logo on the radio wheel can be swapped too.
+
+For **VIctory and its forks** (the compatibility layer that runs your own Xbox Series dump of GTA VI on
+Windows). Tested on VIcious-Scarlett (RTX 3060 Laptop) with a station built on AzuraCast. The patch also
+applies cleanly to Marvisak/VIctory, scarlet-fps, foxhound and VIctory-Slim_Shady: their audio decoder file
+is identical. Not run on those yet.
+
+> This package holds no game files, audio or keys. Everything is read from **your own** dump.
+
+## How it works
+
+The game's Opus audio packets go through the layer's own audio decoder (`victory-hle/src/modules/apu.rs`).
+
+- **The index.** `radioindex` reads every clip of the chosen station out of your `audio.rpf` (its songs,
+  idents and ads, from SixFM's station data) and writes a 64-bit hash of each packet.
+- **Spotting the station.** When a decoder stream gives 4 matching packets in a row, it is the station
+  playing. From then on, its decoded audio is replaced frame by frame with the stream, which `ffmpeg`
+  reads in the background. After 24 non-matching packets in a row, the stream goes back to normal.
+- **Off by default.** Nothing changes unless the `VICTORY_LIVE_RADIO_*` variables are set. No game file
+  is modified for the audio.
+
+| Variable | Meaning |
+|---|---|
+| `VICTORY_LIVE_RADIO_INDEX` | the station's `.vrix` index (made by `radioindex`) |
+| `VICTORY_LIVE_RADIO_URL` | the audio stream (mp3 / aac / m3u8 / Icecast...) |
+| `VICTORY_LIVE_RADIO_FFMPEG` | path to `ffmpeg.exe` (default: `ffmpeg` on PATH) |
+| `VICTORY_LIVE_RADIO_GAIN` | volume, default `1.0` |
+| `VICTORY_LIVE_RADIO_BUFFER_MS` | audio kept ahead, default `3000` |
+| `VICTORY_LIVE_RADIO_TRACE` | `1`: log the other sounds that play beside the station |
+
+## Requirements
+
+- A working VIctory fork, built from source (Rust + Visual Studio C++ Build Tools, as the fork needs anyway)
+- Your own GTA VI Xbox dump (the folder with `audio.rpf` and `game_scarlett_master.exe`)
+- `git`, internet for the first build (cargo fetches SixFM's `radio-core` crate), `ffmpeg` (installed by the script)
+
+## Install
+
+```powershell
+# from this package's folder, with the game closed
+.\scripts\Install-LiveRadio.ps1 -Repo 'D:\path\to\your\VIctory-fork'
+```
+
+The script applies `patch\live-radio.patch`, builds `tools\radioindex`, downloads SixFM's
+`app_stations.json` next to it, installs ffmpeg with winget if needed, and rebuilds `victory.exe`.
+
+## Play
+
+```powershell
+. .\scripts\Set-LiveRadio.ps1 -Game 'D:\GTA6' -Station radio_vice_city_fm -Url 'https://dagstreaming.com/public/kultura_breakz'
+```
+
+Mind the leading `. ` (dot and space): it keeps the variables in your PowerShell window. The first time it
+indexes the station (a few minutes: `audio.rpf` is ~28 GB). It prints `stream: <url>`. An AzuraCast page
+(`https://host/public/<name>`) is turned into its audio URL by itself. Then start the game **from the same
+window**.
+
+- **Station ids:** `tools\radioindex\target\release\radioindex.exe --list` lists them (`radio_flash_fm`,
+  `radio_v_rock`, `radio_wwfm`...).
+- **Launchers that clear `VICTORY_*` variables.** Many fork launchers do this before starting the game
+  (VIcious' `play-3070-launcher.ps1`, for one). Pass the line the script printed (also in
+  `$LiveRadioExtra`) through the launcher's extra-switch option:
+  - VIcious-Scarlett: `.\scripts\play-3070-launcher.ps1 -Game '...\game_scarlett_master.exe' -Prewarm -Hooks -Extra $LiveRadioExtra`
+  - Slim_Shady-style launchers take a hashtable (`-More @{ ... }`): add the four variables there.
+  - Or run the layer directly: `target\release\victory.exe run '...\game_scarlett_master.exe' --execute`.
+
+**Is it working?** In the game's log you should see:
+
+```
+live radio: on (VICTORY_LIVE_RADIO_*) ... hashes=1127413
+live radio: the station is playing on this stream, the stream takes its place stream=39
+live radio: stream opened url="https://..."
+live radio: packets decoded so far packets=... matched=... frames_from_stream=... frames_starved=...
+```
+
+- `matched=0` with the station on: your fork's audio doesn't go through `apu.rs`.
+- `frames_starved` growing fast: the stream is too slow or dropping. Try `VICTORY_LIVE_RADIO_BUFFER_MS=6000`.
+
+## The station logo (optional)
+
+The logos are 256x256 textures named `radio_<station>` in the loose file `data\ttdb\ui\ttdb_ui.ttpf`. Inside
+the file the names are stored as hashes, so tools show them as `tex_NNNNN`.
+
+1. Find the texture: `.\logo\Find-RadioLogo.ps1 -Game 'D:\GTA6' -Station radio_vice_city_fm` gives e.g.
+   `tex_07524  256x256`.
+2. Make the image: `pip install pillow numpy etcpak`, then `python logo\make_logo.py my_logo.png --circle`.
+   It writes `my_logo_256.png` and `my_logo_BC7.dds`.
+3. In [TTPF Studio](https://github.com/woreksami/ttpf-studio/releases/latest): open `ttdb_ui.ttpf` and pick
+   that `tex_NNNNN`. If its format is BC7, use **Import DDS**; if BC1, use **Import PNG**. Then
+   **Save modded pack...** as `ttdb_ui_mod.ttpf` in the same folder.
+4. Swap it in, keeping the original (with the game closed):
+
+```powershell
+$ui = 'D:\GTA6\data\ttdb\ui'
+Copy-Item "$ui\ttdb_ui.ttpf" "$ui\ttdb_ui.ttpf.orig"
+Move-Item "$ui\ttdb_ui_mod.ttpf" "$ui\ttdb_ui.ttpf" -Force
+# undo: Move-Item "$ui\ttdb_ui.ttpf.orig" "$ui\ttdb_ui.ttpf" -Force
+```
+
+## Known limits
+
+- **The station's original DJ lines can still be heard over the stream.** The index covers the clips SixFM
+  lists (songs, idents, ads). The DJ's talk-overs live in separate speech banks that aren't indexed yet.
+  `VICTORY_LIVE_RADIO_TRACE=1` plus `radioindex find` / `radioindex add` (see `radioindex` with no
+  arguments) are there to find those banks and add them to the index.
+- The station keeps its name on the wheel: names are in the game's text tables, not touched here.
+- The first ~0.1 s after tuning in is silent while the stream fills.
+- A `git pull` of your fork may conflict with the patch in `apu.rs` / `mod.rs`. Stash, pull and re-apply.
+
+## Applying by hand
+
+If `git apply` refuses (a fork that changed `apu.rs`):
+
+1. Copy `patch\live_radio.rs` to `crates\victory-hle\src\modules\`.
+2. Add `pub(crate) mod live_radio;` to `crates\victory-hle\src\modules\mod.rs`.
+3. In `apu.rs`:
+   - Add `live: Vec<super::live_radio::StreamLive>` to `State`, filled with `vec![Default::default(); streams]`.
+   - On ACTIVATE, DEACTIVATE and RESET, call `super::live_radio::reset(live, stream, channels)`.
+   - In `process()`, right after the Opus decode and before the frames are copied out, call
+     `super::live_radio::after_decode(live, stream, packet, &mut pcm[..decoded * channels], channels)`.
+
+   `patch\live-radio.patch` shows the exact lines.
+
+## Credits and licence
+
+- [VIctory](https://github.com/Marvisak/VIctory) and its forks: the layer this patches.
+- [SixFM](https://github.com/jaylikesbunda/SixFM): `radio-core` (AWC/Opus reading) and the station clip
+  offsets. Fetched at build time, not included.
+- [GTA-VI-RadioSimulator](https://github.com/CherryXIV/GTA-VI-RadioSimulator): where the logos live and how
+  their names are hashed.
+- [TTPF Studio](https://github.com/woreksami/ttpf-studio): texture replacement.
+
+The patch is a change to VIctory, so it is licensed like VIctory: **GPL-3.0-or-later** (see `LICENSE`).
+Unofficial, not affiliated with Rockstar Games or Take-Two Interactive. Use only with a dump of a game you
+own.
+
+---
+
+### Resumen en español
+
+Mod de radio en directo para GTA VI (dump de Xbox) en VIctory y sus forks. Subes a un coche, sintonizas
+la emisora elegida y suena una radio de internet dentro del propio juego.
+
+1. `.\scripts\Install-LiveRadio.ps1 -Repo 'ruta\al\fork'` aplica el parche y lo compila todo.
+2. `. .\scripts\Set-LiveRadio.ps1 -Game 'ruta\al\juego' -Station radio_vice_city_fm -Url 'URL del stream'`
+   prepara la emisora. Luego arranca el juego desde esa misma ventana. Si tu launcher borra las variables
+   `VICTORY_*`, pásale lo que imprime el script con su opción de switches extra (`-Extra`/`-More`).
+3. Opcional: cambia el logo de la emisora con `logo\Find-RadioLogo.ps1`, `logo\make_logo.py` y TTPF Studio
+   (instrucciones arriba).
+
+Limitación conocida: las frases del locutor original pueden seguir oyéndose por encima del stream.

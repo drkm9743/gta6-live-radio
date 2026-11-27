@@ -1,0 +1,13 @@
+# Builds the packet index for VICTORY_LIVE_RADIO_INDEX.
+# radio-core (the AWC reader) comes from SixFM, fetched by cargo at build time.
+[package]
+name = "radioindex"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+radio-core = { git = "https://github.com/jaylikesbunda/SixFM", rev = "27bf30ee27e5e418778ec10513058071432233b1" }
+serde_json = "1"
+
+[workspace]
