@@ -1,0 +1,2 @@
+# Patches stay LF on Windows checkouts: git apply refuses them with CRLF.
+*.patch -text
