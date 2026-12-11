@@ -1,0 +1,1212 @@
+diff --git a/.gitignore b/.gitignore
+index 2aa86dd..ce97081 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,4 +1,5 @@
+ /target/
++/tools/radioindex/target/
+ /logs/
+ /game-dir.txt
+ /nvprofile-checked.txt
+diff --git a/README.md b/README.md
+index 3adaa0b..0eeae9d 100644
+--- a/README.md
++++ b/README.md
+@@ -90,6 +90,67 @@ The prompts are read once: a rebinding shows at the next start. They need the
+ game build larp's prompts know (`build  Xbox Series master` at the top of
+ `logs\play.log`); another keeps the game's own.
+ 
++## Live radio
++
++An internet radio stream, played by the game as one of its own stations: tune to the station and the stream is
++heard through the game's own sound, with its volume, muffled inside the car, and paused when the station is changed
++or the car is left. Off unless set up. It changes no game file, and needs [ffmpeg](https://ffmpeg.org/)
++(`winget install Gyan.FFmpeg`).
++
++After `configure.cmd`, with the game closed (here with
++[Kultura Breakz](https://dagstreaming.com/public/kultura_breakz), breakbeat, garage and 2-step from Spain):
++
++```powershell
++.\live-radio.cmd -List
++.\live-radio.cmd -Station radio_vice_city_fm -Url https://dagstreaming.com/public/kultura_breakz
++```
++
++Then start the game as always. `-List` names the stations; `-Url` is a stream's address (mp3, aac, m3u8, Icecast
++...) or an AzuraCast page, as here. The first time, it builds `tools\radioindex` and reads the station out of the
++game's `audio.rpf` into `%LOCALAPPDATA%\larp\live-radio`. `live-radio.cmd -Off` and `-On` switch it, as does the
++launcher's *Live radio* row (GAME page); the rest is in `options.ini`:
++
++| Line | Default | What it is |
++|---|---|---|
++| `live_radio` | `off` | `on` plays the stream |
++| `live_radio_station` | `none` | the station whose place it takes |
++| `live_radio_url` | `none` | the stream's address (`http` or `https`, without `;` or `#`) |
++| `live_radio_gain` | `1.0` | its volume, 0 to 4 |
++| `live_radio_ffmpeg` | `ffmpeg` | the ffmpeg that reads it: one on the path, or a program |
++
++Two more switches go in `scripts\launch.ps1`: `LARP_LIVE_RADIO_BUFFER_MS` (sound kept ahead, `3000`) and
++`LARP_LIVE_RADIO_TRACE=1` (the log says what else plays beside the station).
++
++How it works: the index holds a hash of each Opus packet of the station's clips. A decoder stream that gives four
++of them in a row is the station, and its decoded sound is replaced with the stream's until 24 packets in a row are
++not. The adverts are the same clips on most stations, so they count only straight after the station's own sound.
++`logs\play.log` says `live radio: on` at the start and `the station plays on this stream` once tuned to.
++`matched=0` with the station on means the index is of another version of the game (`-Reindex`);
++`frames_starved` growing means the stream is too slow.
++
++What it does not do: the station's presenter can still be heard over the stream (those lines are in other banks,
++not indexed; `radioindex find` and `radioindex add` can add them), and the station keeps its name on the wheel.
++
++### The station's logo
++
++`tools\radio-logo` makes a logo for the radio wheel, which is a texture in the game's `data\ttdb\ui\ttdb_ui.ttpf`.
++Kultura Breakz's, ready made, is `tools\radio-logo\example\kultura_breakz_BC7.dds`.
++
++1. `.\tools\radio-logo\Find-RadioLogo.ps1 -Game <the game's folder> -Station radio_vice_city_fm` names the
++   station's texture (`tex_NNNNN`).
++2. For a logo of your own: `pip install pillow numpy etcpak`, then
++   `python tools\radio-logo\make_logo.py logo.png --circle` writes `logo_256.png` and `logo_BC7.dds`.
++3. In [TTPF Studio](https://github.com/woreksami/ttpf-studio), open `ttdb_ui.ttpf`, pick that texture, and use
++   *Import DDS* if it is BC7 or *Import PNG* if it is BC1; then *Save modded pack...* as `ttdb_ui_mod.ttpf`.
++4. With the game closed, keep the original and put the new one in its place:
++
++```powershell
++$ui = '<the game''s folder>\data\ttdb\ui'
++Copy-Item "$ui\ttdb_ui.ttpf" "$ui\ttdb_ui.ttpf.orig"
++Move-Item "$ui\ttdb_ui_mod.ttpf" "$ui\ttdb_ui.ttpf" -Force
++# undo: Move-Item "$ui\ttdb_ui.ttpf.orig" "$ui\ttdb_ui.ttpf" -Force
++```
++
+ ## Optional features (off; add a line to the switches in `scripts\launch.ps1` to turn one on)
+ 
+ | Switch | What it does |
+@@ -385,6 +446,12 @@ Also on by default, each with a way to turn it off:
+   (2cf1ff7), a `controls.ini` that is not UTF-8 (db2e75e), and the seat and
+   weapon reads behind them.
+ - **larpcity/larp's DualSense work** (Mert Bak and contributors, after lobomfz/VIctory-xmem#273; GPL-3.0-or-later): PS5 adaptive triggers and strength, the R2 vehicle notch, the PS5 rumble curve, the title's light bar (also on a DualShock 4), USB haptics, the touchpad and the release on connect, disconnect and exit.
++- **[gta6-live-radio](https://github.com/drkm9743/gta6-live-radio)** by drkm9743 (GPL-3.0-or-later): the live
++  radio, its index tool and the logo tools. The index tool reads the sound banks with
++  [SixFM](https://github.com/jaylikesbunda/SixFM)'s `radio-core` and takes the stations' clips from its list, both
++  fetched when it is built and first run; the logos' place and names are
++  [GTA-VI-RadioSimulator](https://github.com/CherryXIV/GTA-VI-RadioSimulator)'s finding. The example logo is
++  Kultura Breakz's own.
+ - **jaxe** (GPL-3.0): the in-place copy method (`LARP_INPLACE`).
+ - **[Opus](https://opus-codec.org/)** by Xiph.Org and its contributors
+   (BSD-3-Clause): libopus 1.5.2, in `third-party/opus-1.5.2`.
+diff --git a/apps/bandaid-launcher/src/ini.rs b/apps/bandaid-launcher/src/ini.rs
+index 5d886ba..ce6bace 100644
+--- a/apps/bandaid-launcher/src/ini.rs
++++ b/apps/bandaid-launcher/src/ini.rs
+@@ -5,7 +5,7 @@
+ use std::path::{Path, PathBuf};
+ 
+ /// The keys launch.ps1 takes, with its defaults for a key left out.
+-pub const KEYS: [(&str, &str); 14] = [
++pub const KEYS: [(&str, &str); 18] = [
+     ("frame_rate", "60"),
+     ("resolution", "default"),
+     ("display_mode", "window"),
+@@ -20,6 +20,10 @@ pub const KEYS: [(&str, &str); 14] = [
+     ("data_dir", "default"),
+     ("dlss_dir", "none"),
+     ("fsr_dir", "none"),
++    ("live_radio_station", "none"),
++    ("live_radio_url", "none"),
++    ("live_radio_gain", "1.0"),
++    ("live_radio_ffmpeg", "ffmpeg"),
+ ];
+ 
+ /// A row of the launcher that sets one of the game's switches at the start (`scripts\launch.ps1`'s `$extra`
+@@ -32,7 +36,7 @@ pub struct Extra {
+     pub values: &'static [(&'static str, &'static str)],
+ }
+ 
+-pub const EXTRAS: [Extra; 26] = [
++pub const EXTRAS: [Extra; 27] = [
+     Extra { key: "first_person", label: "First person", default: "default", values: &[("default", "Default (F10)"), ("off", "Off"), ("on", "On")] },
+     Extra { key: "hdr", label: "HDR", default: "off", values: &[("off", "Off (SDR)"), ("on", "HDR10")] },
+     Extra { key: "hud_placement", label: "HUD placement", default: "default", values: &[("default", "Default (F10)"), ("centered", "Centered"), ("edges", "Radar at the screen's edge")] },
+@@ -58,6 +62,7 @@ pub const EXTRAS: [Extra; 26] = [
+     Extra { key: "vehicle_camera", label: "Vehicle camera", default: "auto", values: &[("auto", "Centre after 1.5 s"), ("off", "Stay where turned"), ("on", "The game's")] },
+     Extra { key: "prompts", label: "Button prompts", default: "auto", values: &[("auto", "Auto"), ("keys", "Key caps"), ("playstation", "PlayStation"), ("xbox", "Xbox")] },
+     Extra { key: "movies", label: "Movies", default: "play", values: &[("play", "Play"), ("logos", "Skip logos and intros"), ("all", "Skip all")] },
++    Extra { key: "live_radio", label: "Live radio", default: "off", values: &[("off", "Off"), ("on", "On")] },
+     Extra { key: "log_level", label: "Log detail", default: "full", values: &[("full", "Full (for bug reports)"), ("warnings", "Warnings only")] },
+ ];
+ 
+@@ -224,6 +229,18 @@ movies = play
+ ; What logs\\play.log holds: full (for bug reports) or warnings (warnings and errors alone).
+ log_level = full
+ 
++; An internet stream in place of one of the game's radio stations: off or on. Which stream and which
++; station live-radio.cmd sets (README.md says how).
++live_radio = off
++
++; The live radio's station and stream (live-radio.cmd sets both; an address may not hold ; or #), its
++; volume (0 to 4) and the ffmpeg that reads the stream: one on the path, or a program, as
++; D:\\ffmpeg\\bin\\ffmpeg.exe.
++live_radio_station = none
++live_radio_url = none
++live_radio_gain = 1.0
++live_radio_ffmpeg = ffmpeg
++
+ ; Where the translated shaders and compiled pipelines are kept, and the game's saves and
+ ; settings: default is larp's own folders (%LOCALAPPDATA%\\larp\\cache and \\data), so what larp
+ ; already compiled is used. Or a folder, as D:\\larp\\cache. Neither may be inside this folder.
+@@ -419,6 +436,17 @@ pub fn check(key: &str, value: &str) -> Option<String> {
+         "stream_budget" if v != "default" && !digits(&v, 1, 7) => {
+             Some(format!("stream_budget is default or a number of MB (as 2000), not {value}"))
+         }
++        "live_radio_station" if v.is_empty() || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => {
++            Some(format!("live_radio_station is none or a station's id, not {value}"))
++        }
++        "live_radio_url"
++            if v != "none" && (!(v.starts_with("http://") || v.starts_with("https://")) || v.contains(char::is_whitespace)) =>
++        {
++            Some(format!("live_radio_url is none or an http(s) address, not {value}"))
++        }
++        "live_radio_gain" if !v.parse::<f32>().is_ok_and(|g| (0.0..=4.0).contains(&g)) => {
++            Some(format!("live_radio_gain is a number from 0 to 4, not {value}"))
++        }
+         "resolution"
+             if v != "default"
+                 && !v.split_once('x').is_some_and(|(w, h)| digits(w, 3, 5) && digits(h, 3, 5)) =>
+@@ -466,6 +494,12 @@ mod tests {
+         assert!(check("resolution", "3440x1440").is_none());
+         assert!(check("resolution", "Default").is_none());
+         assert!(check("resolution", "34x1440").is_some());
++        assert!(check("live_radio_url", "https://host:8040/radio.aac").is_none());
++        assert!(check("live_radio_url", "radio.aac").is_some());
++        assert!(check("live_radio_station", "a_station").is_none());
++        assert!(check("live_radio_station", "..\\a").is_some());
++        assert!(check("live_radio_gain", "0.8").is_none());
++        assert!(check("live_radio_gain", "loud").is_some());
+     }
+ 
+     #[test]
+@@ -485,6 +519,10 @@ mod tests {
+     #[test]
+     fn template_help() {
+         let lines = split_lines(TEMPLATE);
++        for (key, value) in KEYS {
++            let line = lines.iter().filter_map(|l| parse(l)).find(|(k, _)| k == key);
++            assert_eq!(line.and_then(|(_, v)| v).as_deref(), Some(value), "{key}: template value");
++        }
+         assert!(help_in(&lines, "data_dir").unwrap().starts_with("Where the translated shaders"));
+         assert!(help_in(&lines, "fsr_dir").unwrap().starts_with("The folders of the DLSS"));
+     }
+diff --git a/apps/bandaid-launcher/src/main.rs b/apps/bandaid-launcher/src/main.rs
+index b563c2f..fbad81f 100644
+--- a/apps/bandaid-launcher/src/main.rs
++++ b/apps/bandaid-launcher/src/main.rs
+@@ -108,7 +108,7 @@ const fn x(key: &str) -> Item {
+ 
+ const PAGES: [(&str, &[Item]); 8] = [
+     ("PLAY", &[Item::PlayX, Item::PlayS, Item::SkipIntro, x("movies"), x("log_level"), Item::WarmUp, Item::Priority, Item::Log]),
+-    ("GAME", &[Item::Program, Item::Runtime, x("first_person")]),
++    ("GAME", &[Item::Program, Item::Runtime, x("first_person"), x("live_radio")]),
+     ("PICTURE", &[Item::FrameRate, Item::Resolution, Item::DisplayMode, Item::Monitor, x("hdr"), x("hud_placement"), x("hud_scale"), Item::StreamBudget]),
+     ("UPSCALING", &[x("upscaler"), x("upscaler_quality"), x("sharpening"), x("luma_sharpen"), x("rr_model"), x("frame_generation"), x("frame_generator"), x("fg_backend"), Item::MfgUnlocker]),
+     ("EFFECTS", &[x("exposure"), x("vibrance"), x("texture_detail"), x("vignette"), x("screen_overlay"), x("lens_flare"), x("depth_of_field")]),
+diff --git a/crates/larp-hle/src/modules/apu.rs b/crates/larp-hle/src/modules/apu.rs
+index ee9b5e1..78eb15e 100644
+--- a/crates/larp-hle/src/modules/apu.rs
++++ b/crates/larp-hle/src/modules/apu.rs
+@@ -17,6 +17,7 @@ use opus_pure::OpusDecoder;
+ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+ use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+ 
++use super::live_radio::{self, StreamLive};
+ use super::xasync::E_INVALIDARG;
+ use super::xgameruntime::{HRESULT, S_OK};
+ use crate::{HleModule, hle_export};
+@@ -132,6 +133,9 @@ pub struct Connection {
+     /// decoders are here then, behind a lock of their own, which whoever runs commands holds.
+     ahead: bool,
+     work: Mutex<Vec<Option<Dec>>>,
++    /// bandaid: whether each stream plays the live radio's station. By stream, not with the decoder (which goes to
++    /// another stream when this one ends); held only by whoever runs a command.
++    live: Mutex<Vec<StreamLive>>,
+ }
+ 
+ struct State {
+@@ -452,7 +456,9 @@ pub extern "system" fn XApuConnect(
+         }),
+         ahead: ahead::on(),
+         work: Mutex::new((0..streams).map(|_| None).collect()),
++        live: Mutex::new(vec![StreamLive::default(); streams]),
+     });
++    live_radio::prepare();
+     if connection.ahead {
+         ahead::listed(std::ptr::from_ref(&*connection) as usize, true);
+     }
+@@ -555,6 +561,11 @@ pub extern "system" fn XApuEnqueueCommand(
+         return S_OK;
+     }
+     let decoder = &mut state.streams[stream];
++    let mut live = connection.live.lock().unwrap_or_else(|e| e.into_inner());
++    let live = &mut live[stream];
++    if matches!(id.kind, ACTIVATE | DEACTIVATE | RESET) {
++        live_radio::reset(live, stream);
++    }
+     match id.kind {
+         ACTIVATE => {
+             // SAFETY: an activate command is this struct.
+@@ -592,10 +603,10 @@ pub extern "system" fn XApuEnqueueCommand(
+             match decoder {
+                 Some(d) if par => {
+                     let began = std::time::Instant::now();
+-                    larp_gpu::background_section(|| process(d, connection.options, &command, &mut result));
++                    larp_gpu::background_section(|| process(d, connection.options, &command, &mut result, live));
+                     par::decoded(began, result.frames);
+                 }
+-                Some(d) => larp_gpu::background_section(|| process(d, connection.options, &command, &mut result)),
++                Some(d) => larp_gpu::background_section(|| process(d, connection.options, &command, &mut result, live)),
+                 None => {
+                     odd("Opus stream: packet for a stream not active", stream, format_args!(""));
+                     result.error = INVALID_STREAM;
+@@ -672,7 +683,7 @@ fn decoder_done(mut d: Dec) {
+ 
+ /// Decodes one packet into the command's output buffer, keeping the frames
+ /// from `first_frame` on, at most `frame_count` of them.
+-fn process(decoder: &mut Dec, options: u32, command: &Process, result: &mut ApuResult) {
++fn process(decoder: &mut Dec, options: u32, command: &Process, result: &mut ApuResult, live: &mut StreamLive) {
+     let channels = decoder.channels();
+     let (input, input_length) = (command.input, command.input_length);
+     let (output, output_length) = (command.output, command.output_length);
+@@ -703,6 +714,7 @@ fn process(decoder: &mut Dec, options: u32, command: &Process, result: &mut ApuR
+             return;
+         }
+     };
++    live_radio::after_decode(live, command.id.stream as usize, packet, &mut pcm.0[..decoded * channels], channels);
+     let first = (command.first_frame as usize).min(decoded);
+     let frames = (decoded - first)
+         .min(command.frame_count as usize)
+@@ -979,6 +991,11 @@ mod ahead {
+         };
+         let stream = result.id.stream as usize;
+         if let Some(decoder) = decs.get_mut(stream) {
++            let mut live = c.live.lock().unwrap_or_else(|e| e.into_inner());
++            let live = &mut live[stream];
++            if matches!(cmd, Cmd::Activate(_) | Cmd::Deactivate | Cmd::Reset) {
++                live_radio::reset(live, stream);
++            }
+             match cmd {
+                 Cmd::Activate(channels) => {
+                     tracing::trace!(stream, channels, "Opus stream: activated");
+@@ -1009,7 +1026,7 @@ mod ahead {
+                 }
+                 Cmd::Notify => {}
+                 Cmd::Process(command) => match decoder {
+-                    Some(d) => process(d, c.options, &command, &mut result),
++                    Some(d) => process(d, c.options, &command, &mut result, live),
+                     None => {
+                         odd("Opus stream: packet for a stream not active", stream, format_args!(""));
+                         result.error = INVALID_STREAM;
+@@ -1315,3 +1332,108 @@ mod spare_decoders {
+         assert!(s.0.len() == 32 && s.0.iter().all(|&v| v == 0.0));
+     }
+ }
++
++/// The live radio through the decoder's own calls, with real packets (not in the repository):
++/// `LARP_TEST_RADIO_STATION` and `LARP_TEST_RADIO_OTHER` name files of packets (a 32-bit length before each) of the
++/// indexed station and of another sound, `LARP_LIVE_RADIO_INDEX` the index, `LARP_LIVE_RADIO_URL` a sound whose every
++/// sample is 0.25. Run by itself, with and without `LARP_APU_AHEAD=1`.
++#[cfg(test)]
++mod live_radio_calls {
++    use super::*;
++
++    fn packets(name: &str) -> Vec<Vec<u8>> {
++        let bytes = std::fs::read(std::env::var(name).expect(name)).expect("packets");
++        let mut rest = &bytes[..];
++        let mut out = Vec::new();
++        while let Some((n, more)) = rest.split_first_chunk::<4>() {
++            let (p, more) = more.split_at(u32::from_le_bytes(*n) as usize);
++            out.push(p.to_vec());
++            rest = more;
++        }
++        out
++    }
++
++    fn run(c: *mut Connection, kind: u32, packet: &[u8], channels: u32) -> Vec<f32> {
++        let mut pcm = vec![9f32; MAX_FRAMES * 2];
++        let id = CommandId { kind, stream: 3, sequence: 0, options: 0, context: 0 };
++        let activate = Activate {
++            id,
++            channels,
++            init_length: 0,
++            init: std::ptr::null(),
++            start_pitch: 1.0,
++            processing_length: 0,
++            processing: std::ptr::null_mut(),
++        };
++        let process = Process {
++            id,
++            pitch_ramp: 0.0,
++            target_pitch: 1.0,
++            first_frame: 0,
++            frame_count: MAX_FRAMES as u32,
++            input_length: packet.len() as u32,
++            input: packet.as_ptr(),
++            output_length: (pcm.len() * 4) as u32,
++            output: pcm.as_mut_ptr().cast(),
++        };
++        let command: *const CommandId =
++            if kind == PROCESS { std::ptr::from_ref(&process).cast() } else { std::ptr::from_ref(&activate).cast() };
++        assert_eq!(XApuEnqueueCommand(c, command, std::ptr::null_mut()), S_OK);
++        let mut result = std::mem::MaybeUninit::<ApuResult>::uninit();
++        while XApuDequeueResult(c, result.as_mut_ptr()) != S_OK {}
++        // SAFETY: the dequeue wrote it.
++        let result = unsafe { result.assume_init() };
++        assert_eq!({ result.error }, S_OK);
++        pcm.truncate(result.output_length as usize / 4);
++        pcm
++    }
++
++    #[test]
++    #[ignore = "needs packets of the user's own files"]
++    fn the_station_alone_is_replaced() {
++        let (station, other) = (packets("LARP_TEST_RADIO_STATION"), packets("LARP_TEST_RADIO_OTHER"));
++        let channels = if station[0][0] & 4 != 0 { 2 } else { 1 };
++        println!("{channels} channels, commands {}", if ahead::on() { "ahead" } else { "inline" });
++        let input = ConnectInput { process: DECODE_OPUS, streams: 8, commands_per_stream: 4, memory: 4096, frames_per_output: 0, options: 0 };
++        let mut output = ConnectOutput { memory: std::ptr::null_mut(), result_event: std::ptr::null_mut() };
++        let mut c = std::ptr::null_mut();
++        assert_eq!(XApuConnect(&input, &mut output, &mut c), S_OK);
++        std::thread::sleep(std::time::Duration::from_secs(3));
++
++        let live = |pcm: &[f32]| !pcm.is_empty() && pcm.iter().all(|&v| (v - 0.25).abs() < 1e-4);
++        let plain = |ps: &[Vec<u8>]| {
++            let mut d = Dec::new(48_000, channels as usize).expect("decoder");
++            ps.iter()
++                .map(|p| {
++                    let mut pcm = vec![0f32; MAX_FRAMES * channels as usize];
++                    let n = d.decode(p, MAX_FRAMES, &mut pcm).expect("a packet");
++                    pcm.truncate(n * channels as usize);
++                    pcm
++                })
++                .collect::<Vec<_>>()
++        };
++
++        // Tuned in: the title's own sound for three packets, then the stream (silence until ffmpeg opens it).
++        run(c, ACTIVATE, &[], channels);
++        let own = plain(&station[..3]);
++        for i in 0..3 {
++            assert_eq!(run(c, PROCESS, &station[i], channels), own[i], "packet {i}");
++        }
++        run(c, PROCESS, &station[3], channels);
++        std::thread::sleep(std::time::Duration::from_secs(2));
++        for p in &station[4..100] {
++            assert!(live(&run(c, PROCESS, p, channels)));
++        }
++        // The same slot given to another sound: that sound, to the bit. No packet of the stream.
++        run(c, DEACTIVATE, &[], channels);
++        run(c, ACTIVATE, &[], channels);
++        for (p, own) in other.iter().zip(plain(&other)) {
++            assert_eq!(run(c, PROCESS, p, channels), own);
++        }
++        // And back, after a reset.
++        run(c, RESET, &[], channels);
++        let back = station[100..110].iter().map(|p| live(&run(c, PROCESS, p, channels))).collect::<Vec<_>>();
++        assert_eq!(back, [false, false, false, true, true, true, true, true, true, true]);
++        assert_eq!(XApuDisconnect(c), S_OK);
++    }
++}
+diff --git a/crates/larp-hle/src/modules/live_radio.rs b/crates/larp-hle/src/modules/live_radio.rs
+new file mode 100644
+index 0000000..180bddd
+--- /dev/null
++++ b/crates/larp-hle/src/modules/live_radio.rs
+@@ -0,0 +1,559 @@
++//! bandaid: live radio (`LARP_LIVE_RADIO_INDEX` and `LARP_LIVE_RADIO_URL`; off unless both are set): an internet
++//! stream plays in place of one of the title's radio stations.
++//!
++//! The title's Opus packets go through our audio decoder ([`super::apu`]). Every packet of the chosen station is
++//! known ahead: `tools/radioindex` reads the station's clips out of the user's own files and writes the FNV-1a
++//! hash of each of their packets. A decoder stream whose packets keep matching is the station playing; its decoded
++//! samples are replaced, frame for frame, by what `ffmpeg` reads from the URL. The title still mixes it as its
++//! radio: its volume, the sound inside a car, the pause when the station is changed or the car is left.
++//!
++//! Other switches: `LARP_LIVE_RADIO_FFMPEG` (default `ffmpeg` on the path), `LARP_LIVE_RADIO_GAIN` (default 1.0),
++//! `LARP_LIVE_RADIO_BUFFER_MS` (default 3000: kept ahead for the title's read-ahead; older sound is dropped, so the
++//! stream stays live), `LARP_LIVE_RADIO_TRACE=1` (says what else plays beside the station).
++//!
++//! From drkm9743's gta6-live-radio 1.0 (GPL-3.0-or-later). What differs here: the index is read off the title's
++//! threads; every decoder stream that plays the station has a place of its own in the sound (two at once, as in a
++//! crossfade, took turns at it); clips other stations play too (the adverts) are the station's only straight after
++//! sound of its own, so another station's adverts stay its own; whole stereo frames alone are kept (a read of the pipe that ended between left
++//! and right could swap them); a stream that does not open is asked for less and less often.
++
++use std::collections::VecDeque;
++use std::io::Read;
++use std::process::{Command, Stdio};
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::{Mutex, Once, OnceLock};
++use std::time::{Duration, Instant};
++
++/// Packets shorter than this are not indexed (silence and near silence repeat everywhere); `radioindex` skips
++/// the same ones.
++const MIN_PACKET: usize = 24;
++/// Matching packets in a row before a stream counts as the station.
++const ENTER: u8 = 4;
++/// Longer packets in a row that do not match before it stops counting.
++const LEAVE: u8 = 24;
++/// A clip several stations play is the station's when the station was last heard at most this long before (ms).
++const SHARED_AFTER: u64 = 5_000;
++const RATE: usize = 48_000;
++
++/// FNV-1a, 64-bit. `radioindex` hashes with the same function.
++fn fnv64(bytes: &[u8]) -> u64 {
++    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
++    for &b in bytes {
++        h ^= u64::from(b);
++        h = h.wrapping_mul(0x0000_0100_0000_01b3);
++    }
++    h
++}
++
++/// Per decoder stream: whether it is the station.
++#[derive(Default, Clone, Copy)]
++pub(crate) struct StreamLive {
++    hits: u8,
++    misses: u8,
++    on: bool,
++    /// The next frame of the sound this stream plays, once it has played one.
++    at: Option<u64>,
++    /// For `LARP_LIVE_RADIO_TRACE=1`.
++    was_on: bool,
++    packets: u32,
++    matched: u32,
++    head: [u8; 24],
++    head_len: u8,
++    since_ms: u64,
++}
++
++/// The sound read and not yet dropped, as stereo frames counted from the start.
++#[derive(Default)]
++struct Sound {
++    frames: VecDeque<[f32; 2]>,
++    /// The number of the first of `frames`.
++    base: u64,
++    /// The furthest frame any stream has played to: where a stream that starts joins in.
++    played: u64,
++}
++
++impl Sound {
++    /// Adds what was read; the oldest over `cap` are dropped.
++    fn push(&mut self, bytes: &[u8], cap: usize) {
++        self.frames.extend(bytes.as_chunks::<8>().0.iter().map(|b| {
++            let sample = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
++            [sample(0), sample(4)]
++        }));
++        let over = self.frames.len().saturating_sub(cap);
++        self.frames.drain(..over);
++        self.base += over as u64;
++    }
++
++    /// Fills `pcm` (`channels` interleaved) from a stream's place on and moves the place; silence where the sound
++    /// ends. The frames that were silent.
++    fn play(&mut self, at: &mut Option<u64>, pcm: &mut [f32], channels: usize, gain: f32) -> usize {
++        let end = self.base + self.frames.len() as u64;
++        let mut place = at.unwrap_or(self.played).clamp(self.base, end);
++        let mut silent = 0;
++        for frame in pcm.chunks_exact_mut(channels.max(1)) {
++            let [l, r] = match self.frames.get((place - self.base) as usize) {
++                Some(&f) => {
++                    place += 1;
++                    f
++                }
++                None => {
++                    silent += 1;
++                    [0.0; 2]
++                }
++            };
++            match frame {
++                [m] => *m = (l + r) * 0.5 * gain,
++                [a, b, ..] => (*a, *b) = (l * gain, r * gain),
++                [] => {}
++            }
++        }
++        *at = Some(place);
++        self.played = self.played.max(place);
++        silent
++    }
++}
++
++/// The hashes of a station's packets, sorted: those of its own clips, and those of clips other stations play too.
++#[derive(Debug, Default, PartialEq)]
++struct Index {
++    own: Vec<u64>,
++    shared: Vec<u64>,
++}
++
++struct Live {
++    index: Index,
++    url: String,
++    ffmpeg: String,
++    gain: f32,
++    /// The most frames kept.
++    cap: usize,
++    trace: bool,
++    sound: Mutex<Sound>,
++    /// When a stream last played the station (ms on `clock_ms`, 0: never).
++    heard: AtomicU64,
++    started: Once,
++}
++
++static PACKETS: AtomicU64 = AtomicU64::new(0);
++static HITS: AtomicU64 = AtomicU64::new(0);
++static FILLED: AtomicU64 = AtomicU64::new(0);
++static STARVED: AtomicU64 = AtomicU64::new(0);
++
++static LIVE: OnceLock<Option<Live>> = OnceLock::new();
++
++/// The live radio, when it is set and its index has been read.
++fn live() -> Option<&'static Live> {
++    LIVE.get()?.as_ref()
++}
++
++fn clock_ms() -> u64 {
++    static START: OnceLock<Instant> = OnceLock::new();
++    START.get_or_init(Instant::now).elapsed().as_millis() as u64
++}
++
++/// The hashes of a `radioindex` file: `VRIX`, its version, how many are the station's own (version 2: how many are
++/// shared too), and the hashes in that order. Version 1 (gta6-live-radio's own) has no shared ones.
++fn index_in(bytes: &[u8]) -> Result<Index, String> {
++    let long = match bytes.get(..8) {
++        Some(b"VRIX\x01\0\0\0") => 1,
++        Some(b"VRIX\x02\0\0\0") => 2,
++        _ => return Err("not a radioindex file".into()),
++    };
++    let (words, rest) = bytes[8..].as_chunks::<8>();
++    let words: Vec<u64> = words.iter().map(|c| u64::from_le_bytes(*c)).collect();
++    let Some((counts, hashes)) = words.split_at_checked(long) else { return Err("truncated".into()) };
++    if !rest.is_empty() || counts.iter().fold(0u64, |a, &n| a.saturating_add(n)) != hashes.len() as u64 {
++        return Err(format!("truncated ({counts:?} hashes declared, {} there)", hashes.len()));
++    }
++    let sorted = |h: &[u64]| {
++        let mut h = h.to_vec();
++        h.sort_unstable();
++        h.dedup();
++        h
++    };
++    let (own, shared) = hashes.split_at(counts[0] as usize);
++    Ok(Index { own: sorted(own), shared: sorted(shared) })
++}
++
++/// `url` for the log, without what may be private in it (a name and password, a query).
++fn shown(url: &str) -> String {
++    let url = url.split(['?', '#']).next().unwrap_or("");
++    let Some((scheme, rest)) = url.split_once("://") else { return url.to_owned() };
++    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
++    format!("{scheme}://{}{path}", host.rsplit('@').next().unwrap_or(""))
++}
++
++/// Reads the settings and the index, once, on a thread of its own (an index is some 10 MB): called when the title
++/// connects to the decoder. Nothing is started when the live radio is not set.
++pub(crate) fn prepare() {
++    static ONCE: Once = Once::new();
++    ONCE.call_once(|| {
++        let set = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
++        let (Some(index), Some(url)) = (set("LARP_LIVE_RADIO_INDEX"), set("LARP_LIVE_RADIO_URL")) else { return };
++        let spawned = std::thread::Builder::new().name("larp-radio-index".into()).spawn(move || {
++            let read = std::fs::read(&index).map_err(|e| e.to_string()).and_then(|b| index_in(&b));
++            let index = match read {
++                Ok(i) => i,
++                Err(e) => {
++                    tracing::warn!("live radio: off, its index did not load: {index}: {e}");
++                    return;
++                }
++            };
++            let gain = set("LARP_LIVE_RADIO_GAIN").and_then(|v| v.parse::<f32>().ok()).filter(|g| g.is_finite());
++            let ms = set("LARP_LIVE_RADIO_BUFFER_MS").and_then(|v| v.parse::<usize>().ok()).unwrap_or(3000);
++            let live = Live::new(
++                index,
++                url,
++                set("LARP_LIVE_RADIO_FFMPEG").unwrap_or_else(|| "ffmpeg".into()),
++                gain.unwrap_or(1.0).clamp(0.0, 4.0),
++                ms.clamp(200, 20_000),
++                larp_core::switch::on("LARP_LIVE_RADIO_TRACE"),
++            );
++            tracing::info!(
++                hashes = live.index.own.len(),
++                shared = live.index.shared.len(),
++                url = shown(&live.url),
++                gain = live.gain,
++                "live radio: on (LARP_LIVE_RADIO_*); the indexed station plays the stream"
++            );
++            let _ = LIVE.set(Some(live));
++        });
++        if let Err(e) = spawned {
++            tracing::warn!("live radio: off, no thread to read its index: {e}");
++        }
++    });
++}
++
++/// A stream was activated, reset or deactivated: it may be any sound now.
++pub(crate) fn reset(state: &mut StreamLive, stream: usize) {
++    if let Some(live) = live().filter(|l| l.trace && !state.was_on && state.packets >= 25) {
++        let now = clock_ms();
++        let at = live.heard.load(Relaxed);
++        if at != 0 && now.saturating_sub(at) < 15_000 {
++            let head: String = state.head[..state.head_len as usize].iter().map(|b| format!("{b:02x}")).collect();
++            tracing::info!(
++                stream,
++                packets = state.packets,
++                matched = state.matched,
++                seconds = now.saturating_sub(state.since_ms) as f64 / 1000.0,
++                head,
++                "live radio: another sound played beside the station"
++            );
++        }
++    }
++    *state = StreamLive::default();
++}
++
++/// Called with every packet the title has decoded and its samples (`channels` interleaved): replaces the samples
++/// when the stream is the station.
++pub(crate) fn after_decode(state: &mut StreamLive, stream: usize, packet: &[u8], pcm: &mut [f32], channels: usize) {
++    if let Some(live) = live() {
++        live.packet(state, stream, packet, pcm, channels);
++    }
++}
++
++impl Live {
++    fn new(index: Index, url: String, ffmpeg: String, gain: f32, ms: usize, trace: bool) -> Live {
++        Live {
++            index,
++            url,
++            ffmpeg,
++            gain,
++            cap: RATE * ms / 1000,
++            trace,
++            sound: Mutex::new(Sound::default()),
++            heard: AtomicU64::new(0),
++            started: Once::new(),
++        }
++    }
++
++    fn packet(&'static self, state: &mut StreamLive, stream: usize, packet: &[u8], pcm: &mut [f32], channels: usize) {
++        self.look(state, stream, packet);
++        if state.on {
++            self.started.call_once(|| self.start());
++            let silent = self.lock().play(&mut state.at, pcm, channels, self.gain) as u64;
++            STARVED.fetch_add(silent, Relaxed);
++            FILLED.fetch_add((pcm.len() / channels.max(1)) as u64 - silent, Relaxed);
++        }
++        if PACKETS.fetch_add(1, Relaxed) % 50_000 == 49_999 {
++            tracing::info!(
++                packets = PACKETS.load(Relaxed),
++                matched = HITS.load(Relaxed),
++                frames_from_stream = FILLED.load(Relaxed),
++                frames_starved = STARVED.load(Relaxed),
++                "live radio: packets decoded so far"
++            );
++        }
++    }
++
++    /// Whether the stream is the station, with the packet it plays now.
++    fn look(&self, state: &mut StreamLive, stream: usize, packet: &[u8]) {
++        if self.trace {
++            if state.packets == 0 {
++                state.since_ms = clock_ms();
++            }
++            if state.head_len == 0 && packet.len() >= MIN_PACKET {
++                state.head.copy_from_slice(&packet[..MIN_PACKET]);
++                state.head_len = MIN_PACKET as u8;
++            }
++        }
++        state.packets = state.packets.saturating_add(1);
++        if packet.len() >= MIN_PACKET {
++            let hash = fnv64(packet);
++            // (A shared clip that plays on as the station stays the station's, however long it is.)
++            let shared = || {
++                let heard = self.heard.load(Relaxed);
++                let ours = state.on || (heard != 0 && clock_ms().saturating_sub(heard) <= SHARED_AFTER);
++                ours && self.index.shared.binary_search(&hash).is_ok()
++            };
++            if self.index.own.binary_search(&hash).is_ok() || shared() {
++                HITS.fetch_add(1, Relaxed);
++                state.matched = state.matched.saturating_add(1);
++                state.hits = state.hits.saturating_add(1);
++                state.misses = 0;
++            } else {
++                state.misses = state.misses.saturating_add(1);
++                state.hits = 0;
++            }
++        }
++        if !state.on && state.hits >= ENTER {
++            (state.on, state.was_on) = (true, true);
++            tracing::info!(stream, "live radio: the station plays on this stream; the live stream takes its place");
++        } else if state.on && state.misses >= LEAVE {
++            (state.on, state.at) = (false, None);
++            tracing::info!(stream, "live radio: this stream no longer plays the station");
++        }
++        if state.on {
++            self.heard.store(clock_ms().max(1), Relaxed);
++        }
++    }
++
++    fn lock(&self) -> std::sync::MutexGuard<'_, Sound> {
++        self.sound.lock().unwrap_or_else(|e| e.into_inner())
++    }
++
++    fn start(&'static self) {
++        let spawned = std::thread::Builder::new().name("larp-live-radio".into()).spawn(move || {
++            let mut wait = 3;
++            loop {
++                wait = if self.read() { 3 } else { (wait * 2).min(60) };
++                tracing::warn!("live radio: the stream ended or did not open; opened again in {wait} s");
++                std::thread::sleep(Duration::from_secs(wait));
++            }
++        });
++        if let Err(e) = spawned {
++            tracing::warn!("live radio: no reader thread: {e}");
++        }
++    }
++
++    /// Reads the stream through ffmpeg until it ends or fails; whether any sound came.
++    fn read(&self) -> bool {
++        let mut command = Command::new(&self.ffmpeg);
++        command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
++        // (Options of ffmpeg's http reader alone: it refuses them for anything else.)
++        if self.url.starts_with("http://") || self.url.starts_with("https://") {
++            command.args(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]);
++        }
++        command
++            .args(["-i", &self.url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "48000", "pipe:1"])
++            .stdin(Stdio::null())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::null());
++        #[cfg(windows)]
++        {
++            use std::os::windows::process::CommandExt;
++            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
++            command.creation_flags(CREATE_NO_WINDOW);
++        }
++        let mut child = match command.spawn() {
++            Ok(c) => c,
++            Err(e) => {
++                tracing::warn!(ffmpeg = self.ffmpeg, "live radio: ffmpeg did not start: {e}");
++                return false;
++            }
++        };
++        tracing::info!(url = shown(&self.url), "live radio: stream opened");
++        let mut came = false;
++        if let Some(mut out) = child.stdout.take() {
++            let mut buf = vec![0u8; 16 * 1024];
++            // Bytes at the start of `buf` of a frame not read whole yet.
++            let mut kept = 0;
++            while let Ok(n @ 1..) = out.read(&mut buf[kept..]) {
++                came = true;
++                let have = kept + n;
++                let whole = have & !7;
++                self.lock().push(&buf[..whole], self.cap);
++                buf.copy_within(whole..have, 0);
++                kept = have - whole;
++            }
++        }
++        let _ = child.kill();
++        let _ = child.wait();
++        came
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A packet of the station (`seed` under 100), of a clip others play too (under 200) or of another sound.
++    fn packet(seed: u32) -> Vec<u8> {
++        (0..64u32).map(|i| (seed.wrapping_mul(2_654_435_761).wrapping_add(i * 97) >> 7) as u8).collect()
++    }
++
++    fn station() -> &'static Live {
++        let hashes = |seeds: std::ops::Range<u32>| {
++            let mut h: Vec<u64> = seeds.map(|i| fnv64(&packet(i))).collect();
++            h.sort_unstable();
++            h
++        };
++        let index = Index { own: hashes(0..100), shared: hashes(100..200) };
++        let live = Box::leak(Box::new(Live::new(index, String::new(), String::new(), 1.0, 1000, false)));
++        // (No ffmpeg in a test.)
++        live.started.call_once(|| {});
++        live
++    }
++
++    fn frames(from: u32, count: u32) -> Vec<u8> {
++        (from..from + count).flat_map(|i| [i as f32, -(i as f32)]).flat_map(f32::to_le_bytes).collect()
++    }
++
++    #[test]
++    fn fnv_matches_reference() {
++        assert_eq!(fnv64(b""), 0xcbf2_9ce4_8422_2325);
++        assert_eq!(fnv64(b"a"), 0xaf63_dc4c_8601_ec8c);
++    }
++
++    #[test]
++    fn index_reads_and_refuses() {
++        let mut file = b"VRIX\x01\0\0\0\x02\0\0\0\0\0\0\0".to_vec();
++        file.extend(9u64.to_le_bytes());
++        file.extend(3u64.to_le_bytes());
++        assert_eq!(index_in(&file), Ok(Index { own: vec![3, 9], shared: vec![] }));
++        let mut two = b"VRIX\x02\0\0\0\x02\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0".to_vec();
++        for h in [9u64, 3, 5] {
++            two.extend(h.to_le_bytes());
++        }
++        assert_eq!(index_in(&two), Ok(Index { own: vec![3, 9], shared: vec![5] }));
++        assert!(index_in(&two[..two.len() - 8]).is_err());
++        assert!(index_in(&file[..31]).is_err());
++        assert!(index_in(b"VRIX").is_err());
++        assert!(index_in(&[0; 32]).is_err());
++    }
++
++    #[test]
++    fn the_log_shows_no_secret() {
++        assert_eq!(shown("https://me:pw@host:8000/radio.mp3?token=1"), "https://host:8000/radio.mp3");
++        assert_eq!(shown("https://host"), "https://host");
++    }
++
++    #[test]
++    fn off_changes_nothing() {
++        let mut s = StreamLive::default();
++        let mut pcm = [1.0f32; 4];
++        after_decode(&mut s, 0, &packet(0), &mut pcm, 2);
++        assert_eq!(pcm, [1.0; 4]);
++    }
++
++    #[test]
++    fn the_station_is_replaced_and_nothing_else() {
++        let live = station();
++        live.lock().push(&frames(1, 1000), live.cap);
++        let mut s = StreamLive::default();
++        let play = |s: &mut StreamLive, seed: u32| {
++            let mut pcm = [9.0f32; 4];
++            live.packet(s, 0, &packet(seed), &mut pcm, 2);
++            pcm
++        };
++        // Another sound, and the station's first packets: the title's own samples.
++        for seed in (1000..1050).chain(0..3) {
++            assert_eq!(play(&mut s, seed), [9.0; 4]);
++        }
++        // From the fourth on, the stream, in order.
++        assert_eq!(play(&mut s, 3), [1.0, -1.0, 2.0, -2.0]);
++        assert_eq!(play(&mut s, 4), [3.0, -3.0, 4.0, -4.0]);
++        // A few that do not match are still the station; a run of them is not.
++        for seed in 2000..2023 {
++            assert_ne!(play(&mut s, seed), [9.0; 4]);
++        }
++        assert_eq!(play(&mut s, 2023), [9.0; 4]);
++        // A slot given to another sound starts over.
++        for seed in 10..14 {
++            play(&mut s, seed);
++        }
++        assert!(s.on);
++        reset(&mut s, 0);
++        assert_eq!(play(&mut s, 14), [9.0; 4]);
++    }
++
++    #[test]
++    fn a_shared_clip_is_the_stations_only_after_it() {
++        let live = station();
++        live.lock().push(&frames(1, 1000), live.cap);
++        let play = |s: &mut StreamLive, seed: u32| {
++            let mut pcm = [9.0f32; 4];
++            live.packet(s, 0, &packet(seed), &mut pcm, 2);
++            pcm != [9.0; 4]
++        };
++        // Another station's adverts, with the station not heard.
++        let mut s = StreamLive::default();
++        assert!((100..150).all(|seed| !play(&mut s, seed)));
++        // The station, then its adverts on another stream.
++        let mut own = StreamLive::default();
++        assert!((0..10).map(|seed| play(&mut own, seed)).last().unwrap());
++        let mut advert = StreamLive::default();
++        assert!((100..110).map(|seed| play(&mut advert, seed)).last().unwrap());
++        // Heard too long ago: another station's again.
++        live.heard.store(1, Relaxed);
++        std::thread::sleep(Duration::from_millis(SHARED_AFTER + 200));
++        let mut later = StreamLive::default();
++        assert!((110..150).all(|seed| !play(&mut later, seed)));
++        // One already playing as the station plays on.
++        assert!(play(&mut advert, 111));
++    }
++
++    #[test]
++    fn two_streams_play_the_same_sound() {
++        let mut sound = Sound::default();
++        sound.push(&frames(0, 100), 100);
++        let (mut a, mut b) = (None, None);
++        let mut pcm = [0.0f32; 20];
++        assert_eq!(sound.play(&mut a, &mut pcm, 2, 1.0), 0);
++        // One that starts joins where the other is; then each has its own place.
++        sound.play(&mut b, &mut pcm, 2, 1.0);
++        assert_eq!(pcm[0], 10.0);
++        sound.play(&mut a, &mut pcm, 2, 1.0);
++        assert_eq!(pcm[0], 10.0);
++    }
++
++    #[test]
++    fn old_sound_is_dropped_and_its_end_is_silence() {
++        let mut sound = Sound::default();
++        sound.push(&frames(0, 150), 100);
++        let mut at = Some(7);
++        let mut mono = [9.0f32; 101];
++        assert_eq!(sound.play(&mut at, &mut mono, 1, 2.0), 1);
++        assert_eq!((mono[0], mono[100], at), (0.0, 0.0, Some(150)));
++        let mut stereo = [9.0f32; 2];
++        at = None;
++        sound.push(&frames(150, 1), 100);
++        sound.play(&mut at, &mut stereo, 2, 2.0);
++        assert_eq!(stereo, [300.0, -300.0]);
++    }
++
++    /// The whole reader with a real ffmpeg (`LARP_TEST_RADIO_URL`, or a file): `cargo test -- --ignored`.
++    #[test]
++    #[ignore = "needs ffmpeg and LARP_TEST_RADIO_URL"]
++    fn reads_a_stream() {
++        let url = std::env::var("LARP_TEST_RADIO_URL").expect("LARP_TEST_RADIO_URL");
++        let live: &'static Live = Box::leak(Box::new(Live::new(Index::default(), url, "ffmpeg".into(), 1.0, 3000, false)));
++        std::thread::spawn(|| live.read());
++        std::thread::sleep(Duration::from_secs(10));
++        let mut pcm = vec![0f32; RATE];
++        assert_eq!(live.lock().play(&mut None, &mut pcm, 2, 1.0), 0, "half a second of sound");
++        let loud = pcm.iter().fold(0f32, |m, v| m.max(v.abs()));
++        println!("loudest sample {loud}");
++        assert!(loud > 0.001 && loud < 4.0);
++    }
++}
+diff --git a/crates/larp-hle/src/modules/mod.rs b/crates/larp-hle/src/modules/mod.rs
+index 8b6384a..8120afa 100644
+--- a/crates/larp-hle/src/modules/mod.rs
++++ b/crates/larp-hle/src/modules/mod.rs
+@@ -20,6 +20,7 @@ pub mod files;
+ pub mod gameinput;
+ pub mod kernel;
+ pub mod lifecycle;
++pub(crate) mod live_radio;
+ pub mod media;
+ pub mod net;
+ pub mod placement;
+diff --git a/live-radio.cmd b/live-radio.cmd
+new file mode 100644
+index 0000000..b740dd4
+--- /dev/null
++++ b/live-radio.cmd
+@@ -0,0 +1,3 @@
++@echo off
++powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\live-radio.ps1" %*
++pause
+diff --git a/options.ini b/options.ini
+index 144d4d4..1989595 100644
+--- a/options.ini
++++ b/options.ini
+@@ -148,6 +148,18 @@ movies = play
+ ; What logs\play.log holds: full (for bug reports) or warnings (warnings and errors alone).
+ log_level = full
+ 
++; An internet stream in place of one of the game's radio stations: off or on. Which stream and which
++; station live-radio.cmd sets (README.md says how).
++live_radio = off
++
++; The live radio's station and stream (live-radio.cmd sets both; an address may not hold ; or #), its
++; volume (0 to 4) and the ffmpeg that reads the stream: one on the path, or a program, as
++; D:\ffmpeg\bin\ffmpeg.exe.
++live_radio_station = none
++live_radio_url = none
++live_radio_gain = 1.0
++live_radio_ffmpeg = ffmpeg
++
+ ; Where the translated shaders and compiled pipelines are kept, and the game's saves and
+ ; settings: default is larp's own folders (%LOCALAPPDATA%\larp\cache and \data), so what larp
+ ; already compiled is used. Or a folder, as D:\larp\cache. Neither may be inside this folder.
+diff --git a/scripts/launch.ps1 b/scripts/launch.ps1
+index 587252c..29022b8 100644
+--- a/scripts/launch.ps1
++++ b/scripts/launch.ps1
+@@ -29,7 +29,7 @@ if (-not (Test-Path $title -PathType Leaf)) { throw "no game at ${title}: run co
+ 
+ # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
+ $ini = Join-Path $here 'options.ini'
+-$opt = @{ frame_rate = '60'; stream_budget = 'default'; warm_up = 'used'; mfg_unlocker = 'off'; resolution = 'default'; display_mode = 'window'; monitor = 'main'; priority = 'normal'; ds_triggers = 'auto'; ds_lightbar = 'default'; cache_dir = 'default'; data_dir = 'default'; dlss_dir = 'none'; fsr_dir = 'none' }
++$opt = @{ frame_rate = '60'; stream_budget = 'default'; warm_up = 'used'; mfg_unlocker = 'off'; resolution = 'default'; display_mode = 'window'; monitor = 'main'; priority = 'normal'; ds_triggers = 'auto'; ds_lightbar = 'default'; cache_dir = 'default'; data_dir = 'default'; dlss_dir = 'none'; fsr_dir = 'none'; live_radio_station = 'none'; live_radio_url = 'none'; live_radio_gain = '1.0'; live_radio_ffmpeg = 'ffmpeg' }
+ # The launcher's other rows: each key's default, its values, and the switches a value sets (a value with none
+ # leaves the game's own or the F10 menu's choice). The launcher's table of them is apps\bandaid-launcher\src\ini.rs.
+ $extra = [ordered]@{
+@@ -58,6 +58,7 @@ $extra = [ordered]@{
+     vehicle_camera = @{ default = 'auto'; values = @('auto', 'off', 'on'); sets = @{ 'off' = @('LARP_VEHICLE_AUTO_CENTER', 'off'); 'on' = @('LARP_VEHICLE_AUTO_CENTER', 'on') } }
+     prompts = @{ default = 'auto'; values = @('auto', 'keys', 'playstation', 'xbox'); sets = @{ 'keys' = @('LARP_PROMPTS', 'keys'); 'playstation' = @('LARP_PROMPTS', 'playstation'); 'xbox' = @('LARP_PROMPTS', 'xbox') } }
+     movies = @{ default = 'play'; values = @('play', 'logos', 'all'); sets = @{ 'logos' = @('LARP_SKIP_BINK', '1'); 'all' = @('LARP_SKIP_BINK', 'all') } }
++    live_radio = @{ default = 'off'; values = @('off', 'on'); sets = @{} }
+     log_level = @{ default = 'full'; values = @('full', 'warnings'); sets = @{ 'warnings' = @('LARP_LOG', 'warn') } }
+ }
+ foreach ($k in $extra.Keys) { $opt[$k] = $extra[$k].default }
+@@ -104,6 +105,15 @@ if ($opt['warm_up'] -notin 'used', 'all') {
+ if ($opt['resolution'] -notmatch '^(default|[1-9][0-9]{2,4}x[1-9][0-9]{2,4})$') {
+     throw "${ini}: resolution is default or a size (as 1920x1080), not $($opt['resolution'])"
+ }
++if ($opt['live_radio_station'] -notmatch '^[a-z0-9_]+$') {
++    throw "${ini}: live_radio_station is none or a station's id, not $($opt['live_radio_station'])"
++}
++if ($opt['live_radio_url'] -notmatch '^(none|https?://\S+)$') {
++    throw "${ini}: live_radio_url is none or an http(s) address, not $($opt['live_radio_url'])"
++}
++if ($opt['live_radio_gain'] -notmatch '^([0-3]?\.[0-9]+|[0-4](\.0*)?)$') {
++    throw "${ini}: live_radio_gain is a number from 0 to 4, not $($opt['live_radio_gain'])"
++}
+ 
+ # Only bandaid's settings: no LARP_ switch is taken over from the shell this is started in.
+ Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
+@@ -143,6 +153,23 @@ foreach ($k in $extra.Keys) {
+     $set = $extra[$k].sets[$opt[$k].ToLowerInvariant()]
+     for ($i = 0; $set -and $i -lt $set.Count; $i += 2) { Set-Item "env:$($set[$i])" $set[$i + 1] }
+ }
++# live_radio = on: a stream in place of one of the game's stations (LARP_LIVE_RADIO_*), as live-radio.cmd set it up.
++# What it still needs is said, and the game starts without it.
++if ($opt['live_radio'] -eq 'on') {
++    $station = $opt['live_radio_station'].ToLowerInvariant()
++    $index = Join-Path $env:LOCALAPPDATA "larp\live-radio\$station.vrix"
++    $ffmpeg = Get-Command $opt['live_radio_ffmpeg'] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
++    if ($station -eq 'none' -or $opt['live_radio_url'] -eq 'none') { Write-Host 'live radio: off, no station or stream is set (run live-radio.cmd)' }
++    elseif (-not (Test-Path $index)) { Write-Host "live radio: off, no ${index}: run live-radio.cmd" }
++    elseif (-not $ffmpeg) { Write-Host "live radio: off, no ffmpeg at $($opt['live_radio_ffmpeg']) (winget install Gyan.FFmpeg)" }
++    else {
++        $env:LARP_LIVE_RADIO_INDEX = $index
++        $env:LARP_LIVE_RADIO_URL = $opt['live_radio_url']
++        $env:LARP_LIVE_RADIO_FFMPEG = $ffmpeg.Source
++        $env:LARP_LIVE_RADIO_GAIN = $opt['live_radio_gain']
++        Write-Host "live radio: in place of $station"
++    }
++}
+ if ($opt['resolution'] -ne 'default') { $env:LARP_RESOLUTION = $opt['resolution'] }
+ if ($opt['cache_dir'] -ne 'default') { $env:LARP_CACHE_DIR = $opt['cache_dir'] }
+ if ($opt['data_dir'] -ne 'default') { $env:LARP_DATA_DIR = $opt['data_dir'] }
+diff --git a/scripts/live-radio.ps1 b/scripts/live-radio.ps1
+new file mode 100644
+index 0000000..ee2374b
+--- /dev/null
++++ b/scripts/live-radio.ps1
+@@ -0,0 +1,122 @@
++# Sets up the live radio: an internet stream played in place of one of the game's radio stations. Started by
++# live-radio.cmd, with the game closed; then start the game as always.
++#
++#   live-radio.cmd -List                                        the game's stations
++#   live-radio.cmd -Station <id> -Url https://host/radio.mp3    this stream in place of that station
++#   live-radio.cmd -Off   /   live-radio.cmd -On                turned off, and on again as it was
++#
++# -Url is a stream's address (mp3, aac, m3u8, Icecast ...) or an AzuraCast page (https://host/public/<name>).
++# -Gain is its volume (1.0), -Reindex reads the station again (after the game's files changed).
++#
++# The station is read once out of the game's audio.rpf, by tools\radioindex (built here the first time), into
++# %LOCALAPPDATA%\larp\live-radio\<id>.vrix; the settings go in options.ini, which the launcher and launch.ps1 read.
++param([string]$Station, [string]$Url, [double]$Gain = -1, [string]$GameDir, [switch]$List, [switch]$On, [switch]$Off, [switch]$Reindex)
++$ErrorActionPreference = 'Stop'
++$here = Split-Path -Parent $PSScriptRoot
++$ini = Join-Path $here 'options.ini'
++$dir = Join-Path $env:LOCALAPPDATA 'larp\live-radio'
++[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
++
++# The last `key =` line of options.ini gets the value (its comment lines stay); a key with no line gets one.
++function Set-Option([string]$key, [string]$value) {
++    $utf8 = New-Object Text.UTF8Encoding $false
++    $text = if (Test-Path $ini) { [IO.File]::ReadAllText($ini, $utf8) } else { '' }
++    $end = if ($text -and -not $text.Contains("`r`n")) { "`n" } else { "`r`n" }
++    $found = [regex]::Matches($text, "(?im)^[ \t]*$key[ \t]*=[^\r\n]*")
++    if ($found.Count) {
++        $m = $found[$found.Count - 1]
++        $text = $text.Substring(0, $m.Index) + "$key = $value" + $text.Substring($m.Index + $m.Length)
++    } else {
++        if ($text -and -not $text.EndsWith("`n")) { $text += $end }
++        $text += "$key = $value$end"
++    }
++    [IO.File]::WriteAllText($ini, $text, $utf8)
++}
++
++function Get-Option([string]$key) {
++    if (-not (Test-Path $ini)) { return 'none' }
++    $last = Get-Content $ini | Where-Object { $_ -match "^\s*$key\s*=" } | Select-Object -Last 1
++    if ($last) { (($last -replace '[;#].*$', '') -split '=', 2)[1].Trim().Trim('"') } else { 'none' }
++}
++
++if ($Off) { Set-Option 'live_radio' 'off'; Write-Host 'live radio: off'; return }
++
++# radioindex, and the list of the stations' clips it reads (SixFM's; the commit its Cargo.toml names).
++$tool = Join-Path $PSScriptRoot 'radioindex.exe'
++$source = Join-Path $here 'tools\radioindex'
++if (-not (Test-Path $tool)) { $tool = Join-Path $source 'target\release\radioindex.exe' }
++if (-not (Test-Path $tool)) {
++    $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
++    if (-not $cargo) { $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
++    if (-not (Test-Path $cargo)) { throw 'radioindex is not built, and there is no cargo to build it (README.md, "Building")' }
++    Write-Host 'building tools\radioindex (once)...'
++    Push-Location $source
++    try { & $cargo build --release --locked } finally { Pop-Location }
++    if ($LASTEXITCODE) { throw 'radioindex did not build' }
++}
++New-Item -ItemType Directory -Force $dir | Out-Null
++$stations = Join-Path $dir 'app_stations.json'
++if (-not (Test-Path $stations)) {
++    Invoke-WebRequest -UseBasicParsing -OutFile "$stations.part" 'https://raw.githubusercontent.com/jaylikesbunda/SixFM/27bf30ee27e5e418778ec10513058071432233b1/src-tauri/data/app_stations.json'
++    Move-Item -Force "$stations.part" $stations
++}
++$env:RADIOINDEX_STATIONS = $stations
++if ($List) { & $tool --list; return }
++
++if (-not $Station) { $Station = Get-Option 'live_radio_station' }
++if (-not $Url) { $Url = Get-Option 'live_radio_url' }
++if ($Station -eq 'none' -or $Url -eq 'none') {
++    throw 'live-radio.cmd -Station <id> -Url <stream> (the stations: live-radio.cmd -List)'
++}
++$Station = $Station.ToLowerInvariant()
++if ($Station -notmatch '^[a-z0-9_]+$') { throw "not a station: $Station (the stations: live-radio.cmd -List)" }
++
++# An AzuraCast page: the address of its sound.
++if ($Url -match '^(https?://[^/]+)/public/([^/?#]+)') {
++    $base = $Matches[1]; $name = $Matches[2]; $listen = $null
++    for ($try = 1; $try -le 3 -and -not $listen; $try++) {
++        try {
++            $now = Invoke-RestMethod -TimeoutSec 20 "$base/api/nowplaying/$name"
++            if ($now -is [array]) { $now = $now[0] }
++            $listen = $now.station.listen_url
++            if (-not $listen -and $now.station.mounts) { $listen = @($now.station.mounts)[0].url }
++        } catch { Write-Host "$base did not answer: $($_.Exception.Message)" }
++    }
++    if (-not $listen) {
++        try {
++            $list = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 "$base/public/$name/playlist.m3u").Content
++            if ($list -is [byte[]]) { $list = [Text.Encoding]::UTF8.GetString($list) }
++            $listen = $list -split "`r?`n" | Where-Object { $_ -match '^https?://' } | Select-Object -First 1
++        } catch { }
++    }
++    if (-not $listen) { throw "$Url did not say where its sound is: try again, or give the stream's own address" }
++    $Url = "$listen".Trim()
++}
++if ($Url -notmatch '^https?://[^\s;#"]+$') { throw "not a stream's address (http or https, without ; # or spaces): $Url" }
++if ($Gain -ge 0 -and $Gain -gt 4) { throw "-Gain is 0 to 4, not $Gain" }
++
++$index = Join-Path $dir "$Station.vrix"
++if ($Reindex -or -not (Test-Path $index)) {
++    if (-not $GameDir) {
++        $gameFile = Join-Path $here 'game-dir.txt'
++        if (-not (Test-Path $gameFile)) { throw 'no game-dir.txt: run configure.cmd first, or give -GameDir' }
++        $GameDir = (Get-Content $gameFile -TotalCount 1).Trim([char]0xFEFF).Trim()
++    }
++    if (Test-Path $GameDir -PathType Leaf) { $GameDir = Split-Path -Parent $GameDir }
++    $rpf = Join-Path $GameDir 'audio.rpf'
++    if (-not (Test-Path $rpf)) { throw "no audio.rpf in $GameDir" }
++    Write-Host "reading $Station out of $rpf (once, up to a few minutes)..."
++    & $tool $rpf $Station "$index.part"
++    if ($LASTEXITCODE) { throw "$Station was not read (the stations: live-radio.cmd -List)" }
++    Move-Item -Force "$index.part" $index
++}
++
++if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and (Get-Option 'live_radio_ffmpeg') -in 'none', 'ffmpeg') {
++    Write-Host 'ffmpeg is not on the path, and the live radio needs it: winget install Gyan.FFmpeg' -ForegroundColor Yellow
++    Write-Host 'or name it in options.ini: live_radio_ffmpeg = D:\ffmpeg\bin\ffmpeg.exe' -ForegroundColor Yellow
++}
++Set-Option 'live_radio_station' $Station
++Set-Option 'live_radio_url' $Url
++if ($Gain -ge 0) { Set-Option 'live_radio_gain' $Gain.ToString([cultureinfo]::InvariantCulture) }
++Set-Option 'live_radio' 'on'
++Write-Host "live radio: on, $Url in place of $Station (options.ini)" -ForegroundColor Green
