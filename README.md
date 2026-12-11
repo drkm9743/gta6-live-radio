@@ -10,6 +10,8 @@ Windows). Tested on VIcious-Scarlett (RTX 3060 Laptop) with a station built on A
 applies cleanly to Marvisak/VIctory, scarlet-fps, foxhound and VIctory-Slim_Shady: their audio decoder file
 is identical. Not run on those yet.
 
+Also for **[bandaid](https://github.com/dasidk/bandaid)**: see [bandaid](#bandaid) below.
+
 > This package holds no game files, audio or keys. Everything is read from **your own** dump.
 
 ## How it works
@@ -17,7 +19,9 @@ is identical. Not run on those yet.
 The game's Opus audio packets go through the layer's own audio decoder (`victory-hle/src/modules/apu.rs`).
 
 - **The index.** `radioindex` reads every clip of the chosen station out of your `audio.rpf` (its songs,
-  idents and ads, from SixFM's station data) and writes a 64-bit hash of each packet.
+  idents and ads, from SixFM's station data) and writes a 64-bit hash of each packet. Most stations share the
+  same ads, so those are kept apart: they count as the station only straight after its own audio, and other
+  stations' ad breaks are left alone.
 - **Spotting the station.** When a decoder stream gives 4 matching packets in a row, it is the station
   playing. From then on, its decoded audio is replaced frame by frame with the stream, which `ffmpeg`
   reads in the background. After 24 non-matching packets in a row, the stream goes back to normal.
@@ -72,14 +76,39 @@ window**.
 **Is it working?** In the game's log you should see:
 
 ```
-live radio: on (VICTORY_LIVE_RADIO_*) ... hashes=1127413
-live radio: the station is playing on this stream, the stream takes its place stream=39
+live radio: on (VICTORY_LIVE_RADIO_*) ... hashes=986532 shared=140881
+live radio: the station plays on this stream; the live stream takes its place stream=39
 live radio: stream opened url="https://..."
 live radio: packets decoded so far packets=... matched=... frames_from_stream=... frames_starved=...
 ```
 
 - `matched=0` with the station on: your fork's audio doesn't go through `apu.rs`.
 - `frames_starved` growing fast: the stream is too slow or dropping. Try `VICTORY_LIVE_RADIO_BUFFER_MS=6000`.
+
+**Updating from 1.0:** run the install script again, then `Set-LiveRadio.ps1` once with `-Reindex`. An index made by
+1.0 still works, but without the fix for other stations' ads.
+
+## bandaid
+
+[bandaid](https://github.com/dasidk/bandaid) has the same decoder under other names, runs it on a thread of its own,
+and starts the game with only its own settings. So it has its own patch, `patch\bandaid.patch` (made against its
+commit `efa018b`), with its settings in `options.ini` and a *Live radio* row in its launcher (GAME page).
+
+```powershell
+# from this package's folder, with the game closed
+.\scripts\Install-LiveRadio.ps1 -Repo 'D:\path\to\bandaid'
+
+# then, in bandaid's folder (configure.cmd first, if it never ran)
+.\live-radio.cmd -List
+.\live-radio.cmd -Station radio_vice_city_fm -Url https://dagstreaming.com/public/kultura_breakz
+```
+
+Start the game as always (`series-x.cmd` or the launcher): nothing has to be set in the shell. `live-radio.cmd -Off`
+and `-On` switch it. Its log is `logs\play.log`, with the lines shown above. The variables have the same names with
+`LARP_` in place of `VICTORY_`.
+
+Tested with the decoder's own calls, on real packets of two stations and on both of its ways to run commands; not yet
+in the game.
 
 ## The station logo (optional)
 
@@ -102,6 +131,9 @@ Move-Item "$ui\ttdb_ui_mod.ttpf" "$ui\ttdb_ui.ttpf" -Force
 # undo: Move-Item "$ui\ttdb_ui.ttpf.orig" "$ui\ttdb_ui.ttpf" -Force
 ```
 
+Kultura Breakz's logo, the example station of this page, is ready made: `logo\example\kultura_breakz_BC7.dds` (import
+it as DDS in step 3; `radio_vice_city_fm`'s texture is BC7).
+
 ## Known limits
 
 - **The station's original DJ lines can still be heard over the stream.** The index covers the clips SixFM
@@ -109,6 +141,8 @@ Move-Item "$ui\ttdb_ui_mod.ttpf" "$ui\ttdb_ui.ttpf" -Force
   `VICTORY_LIVE_RADIO_TRACE=1` plus `radioindex find` / `radioindex add` (see `radioindex` with no
   arguments) are there to find those banks and add them to the index.
 - The station keeps its name on the wheel: names are in the game's text tables, not touched here.
+- Tuning in during an ad break plays the game's own ads until the station's next clip. Leaving the station for another
+  one less than 5 s before its ad break can carry the stream into those ads.
 - The first ~0.1 s after tuning in is silent while the stream fills.
 - A `git pull` of your fork may conflict with the patch in `apu.rs` / `mod.rs`. Stash, pull and re-apply.
 
@@ -134,6 +168,8 @@ If `git apply` refuses (a fork that changed `apu.rs`):
 - [GTA-VI-RadioSimulator](https://github.com/CherryXIV/GTA-VI-RadioSimulator): where the logos live and how
   their names are hashed.
 - [TTPF Studio](https://github.com/woreksami/ttpf-studio): texture replacement.
+- [bandaid](https://github.com/dasidk/bandaid): the layer `patch\bandaid.patch` patches.
+- Kultura Breakz: the example logo.
 
 The patch is a change to VIctory, so it is licensed like VIctory: **GPL-3.0-or-later** (see `LICENSE`).
 Unofficial, not affiliated with Rockstar Games or Take-Two Interactive. Use only with a dump of a game you

@@ -1,17 +1,17 @@
 //! radioindex: hashes every Opus packet of one radio station in your own
-//! `audio.rpf`, for VIcious' live radio (`VICTORY_LIVE_RADIO_INDEX`).
+//! `audio.rpf`, for the live radio (`VICTORY_LIVE_RADIO_INDEX`, bandaid's `LARP_LIVE_RADIO_INDEX`).
 //!
 //!   radioindex --list
 //!   radioindex <audio.rpf> <station id> <out file>
 //!   radioindex find <audio.rpf> <hex bytes>        (which AWC holds these bytes)
 //!   radioindex add <audio.rpf> <index file> <awc offset>[,<awc offset>...]
 //!
-//! Station ids and clip offsets come from SixFM's `app_stations.json`.
+//! Station ids and clip offsets come from SixFM's `app_stations.json`: the one `RADIOINDEX_STATIONS` names, else
+//! the one beside this program, else in the current folder.
 
 use radio_core::awc::{self, Awc};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Write;
 use std::path::PathBuf;
 
 const MIN_PACKET: usize = 24; // same as the layer's live_radio::MIN_PACKET
@@ -28,7 +28,6 @@ fn fnv64(bytes: &[u8]) -> u64 {
 fn stations_json() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
     let candidates = [
-        PathBuf::from(r"E:\SixFM\src-tauri\data\app_stations.json"),
         exe.parent().map(|p| p.join("app_stations.json")).unwrap_or_default(),
     ];
     candidates.into_iter().find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("app_stations.json"))
@@ -79,9 +78,22 @@ fn run() -> Result<(), String> {
     offsets.sort_unstable();
     offsets.dedup();
 
+    // The clips other stations play too (adverts): hashed apart, as the layer takes them for this station's only
+    // when it has just been heard.
+    let others: HashSet<u64> = stations
+        .iter()
+        .filter(|(other, _)| *other != id)
+        .filter_map(|(_, s)| s["pools"].as_object())
+        .flat_map(|p| p.values())
+        .filter_map(|v| v.as_array())
+        .flatten()
+        .filter_map(|c| c["awc_offset"].as_u64())
+        .collect();
+
     let mut f = File::open(rpf).map_err(|e| format!("{rpf}: {e}"))?;
     let size = f.metadata().map_err(|e| e.to_string())?.len();
-    let mut counts: HashMap<u64, u32> = HashMap::new();
+    // Per hash: how many packets have it, and whether a shared clip does.
+    let mut counts: HashMap<u64, (u32, bool)> = HashMap::new();
     let (mut ok, mut failed, mut packets) = (0usize, 0usize, 0u64);
     for (i, &off) in offsets.iter().enumerate() {
         let result = (|| -> Result<u64, String> {
@@ -92,7 +104,9 @@ fn run() -> Result<(), String> {
             for p in awc::stream_packets(&mut f, &a, &data, hdr) {
                 let p = p.map_err(|e| e.to_string())?;
                 if p.len() >= MIN_PACKET {
-                    *counts.entry(fnv64(&p)).or_insert(0) += 1;
+                    let e = counts.entry(fnv64(&p)).or_default();
+                    e.0 += 1;
+                    e.1 |= others.contains(&off);
                 }
                 n += 1;
             }
@@ -116,18 +130,46 @@ fn run() -> Result<(), String> {
         return Err("no clip could be read: is this the same audio.rpf build as SixFM's offsets?".into());
     }
     // Packets repeated 3+ times are silence-like and would match other sounds too.
-    let mut hashes: Vec<u64> = counts.into_iter().filter(|&(_, c)| c < 3).map(|(h, _)| h).collect();
-    hashes.sort_unstable();
-    let mut w = std::io::BufWriter::new(File::create(out).map_err(|e| format!("{out}: {e}"))?);
-    w.write_all(b"VRIX").and_then(|_| w.write_all(&1u32.to_le_bytes()))
-        .and_then(|_| w.write_all(&(hashes.len() as u64).to_le_bytes()))
-        .map_err(|e| e.to_string())?;
-    for h in &hashes {
-        w.write_all(&h.to_le_bytes()).map_err(|e| e.to_string())?;
+    let kept = counts.into_iter().filter(|&(_, (c, _))| c < 3);
+    let (shared, own): (Vec<_>, Vec<_>) = kept.partition(|&(_, (_, shared))| shared);
+    let hashes = |v: Vec<(u64, (u32, bool))>| v.into_iter().map(|(h, _)| h).collect::<Vec<u64>>();
+    let (own, shared) = (hashes(own), hashes(shared));
+    println!(
+        "{id}: {ok} clips read, {failed} failed, {packets} packets, {} hashes of its own and {} of clips other stations play too",
+        own.len(),
+        shared.len()
+    );
+    save(out, own, shared)
+}
+
+/// An index file: `VRIX`, version 2, how many hashes are the station's own and how many shared, the hashes.
+fn save(path: &str, mut own: Vec<u64>, mut shared: Vec<u64>) -> Result<(), String> {
+    for v in [&mut own, &mut shared] {
+        v.sort_unstable();
+        v.dedup();
     }
-    w.flush().map_err(|e| e.to_string())?;
-    println!("{id}: {ok} clips read, {failed} failed, {packets} packets, {} hashes -> {out}", hashes.len());
-    Ok(())
+    let mut out = b"VRIX\x02\0\0\0".to_vec();
+    for n in [own.len() as u64, shared.len() as u64].iter().chain(&own).chain(&shared) {
+        out.extend(n.to_le_bytes());
+    }
+    std::fs::write(path, out).map_err(|e| format!("{path}: {e}"))
+}
+
+/// An index file's hashes, the station's own and the shared (version 1 has no shared).
+fn load(path: &str) -> Result<(Vec<u64>, Vec<u64>), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let head = match bytes.get(..8) {
+        Some(b"VRIX\x01\0\0\0") => 1,
+        Some(b"VRIX\x02\0\0\0") => 2,
+        _ => return Err(format!("{path}: not a radioindex file")),
+    };
+    let words: Vec<u64> = bytes[8..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+    let own = words.first().map_or(0, |&n| n as usize);
+    let end = head + own;
+    if words.len() < end || (head == 1 && words.len() != end) || (head == 2 && words.len() != end + words[1] as usize) {
+        return Err(format!("{path}: truncated"));
+    }
+    Ok((words[head..end].to_vec(), words[end..].to_vec()))
 }
 
 /// Every packet of every Opus data chunk of the AWC at `off`.
@@ -206,11 +248,7 @@ fn find(rpf: &str, hex: &str) -> Result<(), String> {
 }
 
 fn add(rpf: &str, index: &str, offsets: &str) -> Result<(), String> {
-    let bytes = std::fs::read(index).map_err(|e| format!("{index}: {e}"))?;
-    if bytes.len() < 16 || &bytes[0..4] != b"VRIX" {
-        return Err(format!("{index}: not a radioindex file"));
-    }
-    let mut hashes: Vec<u64> = bytes[16..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+    let (mut hashes, shared) = load(index)?;
     let mut f = File::open(rpf).map_err(|e| format!("{rpf}: {e}"))?;
     let size = f.metadata().map_err(|e| e.to_string())?.len();
     let mut counts: HashMap<u64, u32> = HashMap::new();
@@ -227,14 +265,6 @@ fn add(rpf: &str, index: &str, offsets: &str) -> Result<(), String> {
     hashes.extend(counts.into_iter().filter(|&(_, c)| c < 3).map(|(h, _)| h));
     hashes.sort_unstable();
     hashes.dedup();
-    let mut w = std::io::BufWriter::new(File::create(index).map_err(|e| e.to_string())?);
-    w.write_all(b"VRIX").and_then(|_| w.write_all(&1u32.to_le_bytes()))
-        .and_then(|_| w.write_all(&(hashes.len() as u64).to_le_bytes()))
-        .map_err(|e| e.to_string())?;
-    for h in &hashes {
-        w.write_all(&h.to_le_bytes()).map_err(|e| e.to_string())?;
-    }
-    w.flush().map_err(|e| e.to_string())?;
-    println!("{index}: {before} -> {} hashes", hashes.len());
-    Ok(())
+    println!("{index}: {before} -> {} hashes of its own", hashes.len());
+    save(index, hashes, shared)
 }
