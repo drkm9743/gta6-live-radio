@@ -1,18 +1,35 @@
 # Set-LiveRadio.ps1 - prepares one station for the live radio and sets the VICTORY_LIVE_RADIO_* variables.
 # (bandaid has its own: live-radio.cmd, in its folder.)
+# VODKA: add -Vodka. The LARP_LIVE_RADIO_* variables are then saved for your Windows user, so VODKA's launcher,
+# started as always, passes them to the game (reopen the launcher after running this). -Vodka -Off removes them.
+#   .\scripts\Set-LiveRadio.ps1 -Vodka -Game 'D:\GTA6' -Station radio_vice_city_fm -Url 'https://dagstreaming.com/public/kultura_breakz'
 # Dot-source it so the variables stay in your PowerShell session:
 #   . .\scripts\Set-LiveRadio.ps1 -Game 'D:\GTA6' -Station radio_vice_city_fm -Url 'https://dagstreaming.com/public/kultura_breakz'
 # Then start the game from the same window. It also prints the settings as NAME=VALUE;NAME=VALUE for
 # launchers that clear VICTORY_* variables and take extra switches instead (see README).
 param(
-    [Parameter(Mandatory)][string]$Game,
-    [Parameter(Mandatory)][string]$Url,
+    [string]$Game,
+    [string]$Url,
     [string]$Station = 'radio_vice_city_fm',
     [double]$Gain = 1.0,
     [switch]$Trace,
     [switch]$Reindex,
+    [switch]$Vodka,
+    [switch]$Off,
     [string]$IndexDir = (Join-Path $env:LOCALAPPDATA 'gta6-live-radio')
 )
+$prefix = if ($Vodka) { 'LARP' } else { 'VICTORY' }
+if ($Off) {
+    foreach ($k in 'INDEX', 'URL', 'FFMPEG', 'GAIN', 'TRACE', 'BUFFER_MS') {
+        $name = "${prefix}_LIVE_RADIO_$k"
+        if ($Vodka) { [Environment]::SetEnvironmentVariable($name, $null, 'User') }
+        Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+    }
+    Write-Host "live radio: off ($prefix`_LIVE_RADIO_* removed)$(if ($Vodka) { '; reopen the VODKA launcher' })" -ForegroundColor Green
+    return
+}
+if (-not $Game -or -not $Url) { throw 'give -Game <game folder> and -Url <stream> (or -Off)' }
+if (Test-Path $Game -PathType Leaf) { $Game = Split-Path -Parent $Game }
 $pkg = Split-Path -Parent $PSScriptRoot
 $tool = Join-Path $pkg 'tools\radioindex\target\release\radioindex.exe'
 if (-not (Test-Path $tool)) { throw 'radioindex is not built: run scripts\Install-LiveRadio.ps1 first' }
@@ -60,13 +77,21 @@ if (-not $ff) { throw 'ffmpeg is not on PATH (winget install Gyan.FFmpeg)' }
 
 # 4) the variables
 $vars = [ordered]@{
-    VICTORY_LIVE_RADIO_INDEX  = $index
-    VICTORY_LIVE_RADIO_URL    = $Url
-    VICTORY_LIVE_RADIO_FFMPEG = $ff
-    VICTORY_LIVE_RADIO_GAIN   = $Gain.ToString([cultureinfo]::InvariantCulture)
+    "${prefix}_LIVE_RADIO_INDEX"  = $index
+    "${prefix}_LIVE_RADIO_URL"    = $Url
+    "${prefix}_LIVE_RADIO_FFMPEG" = $ff
+    "${prefix}_LIVE_RADIO_GAIN"   = $Gain.ToString([cultureinfo]::InvariantCulture)
 }
-if ($Trace) { $vars.VICTORY_LIVE_RADIO_TRACE = '1' }
+if ($Trace) { $vars["${prefix}_LIVE_RADIO_TRACE"] = '1' }
 foreach ($k in $vars.Keys) { Set-Item "Env:$k" $vars[$k] }
+if ($Vodka) {
+    # Saved for the user: VODKA's launcher clears only its own LARP_* keys, so these reach vodka.exe.
+    foreach ($k in $vars.Keys) { [Environment]::SetEnvironmentVariable($k, $vars[$k], 'User') }
+    if (-not $Trace) { [Environment]::SetEnvironmentVariable("${prefix}_LIVE_RADIO_TRACE", $null, 'User') }
+    Write-Host "live radio: on, $Url in place of $Station. Close and reopen the VODKA launcher, then play as always." -ForegroundColor Green
+    Write-Host 'In the launcher, the Console page should show "live radio: on (LARP_LIVE_RADIO_*)" once you are in the game.'
+    return
+}
 $global:LiveRadioExtra = ($vars.Keys | ForEach-Object { "$_=$($vars[$_])" }) -join ';'
 Write-Host 'set in this session. For launchers that clear VICTORY_* variables, pass:' -ForegroundColor Green
 Write-Host $global:LiveRadioExtra

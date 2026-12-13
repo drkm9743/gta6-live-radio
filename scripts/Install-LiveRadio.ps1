@@ -1,14 +1,22 @@
-# Install-LiveRadio.ps1 - applies the live-radio patch to a VIctory-based fork, or to bandaid, and builds everything.
+# Install-LiveRadio.ps1 - applies the live-radio patch to a VIctory-based fork, to bandaid or to VODKA, and builds everything.
 #   .\scripts\Install-LiveRadio.ps1 -Repo 'D:\VIcious-Scarlett'
-param([Parameter(Mandatory)][string]$Repo)
+#   .\scripts\Install-LiveRadio.ps1 -Repo 'D:\src\vodka' -Install 'D:\VODKA'   (VODKA: -Install copies the new vodka.exe there)
+param([Parameter(Mandatory)][string]$Repo, [string]$Install)
 $ErrorActionPreference = 'Stop'
 $pkg = Split-Path -Parent $PSScriptRoot
 $Repo = (Resolve-Path -LiteralPath $Repo).Path
-$bandaid = Test-Path (Join-Path $Repo 'crates\larp-hle\src\modules\apu.rs')
-if (-not $bandaid -and -not (Test-Path (Join-Path $Repo 'crates\victory-hle\src\modules\apu.rs'))) { throw "$Repo is neither a VIctory fork (no crates\victory-hle\src\modules\apu.rs) nor bandaid (no crates\larp-hle\...)" }
-$patch = Join-Path $pkg $(if ($bandaid) { 'patch\bandaid.patch' } else { 'patch\live-radio.patch' })
-$module = Join-Path $Repo $(if ($bandaid) { 'crates\larp-hle\src\modules\live_radio.rs' } else { 'crates\victory-hle\src\modules\live_radio.rs' })
-if ($bandaid) {
+$larp = Test-Path (Join-Path $Repo 'crates\larp-hle\src\modules\apu.rs')
+# bandaid and VODKA are both larp forks with the same crate names: VODKA has its own Tauri launcher and no bandaid-launcher.
+$vodka = $larp -and -not (Test-Path (Join-Path $Repo 'apps\bandaid-launcher')) -and
+    ((Test-Path (Join-Path $Repo 'scripts\vodka-setup.nsi')) -or (Test-Path (Join-Path $Repo 'launcher\src-tauri')))
+$bandaid = $larp -and -not $vodka
+if (-not $larp -and -not (Test-Path (Join-Path $Repo 'crates\victory-hle\src\modules\apu.rs'))) { throw "$Repo is neither a VIctory fork (no crates\victory-hle\src\modules\apu.rs) nor bandaid / VODKA (no crates\larp-hle\...)" }
+$patch = Join-Path $pkg $(if ($vodka) { 'patch\vodka.patch' } elseif ($bandaid) { 'patch\bandaid.patch' } else { 'patch\live-radio.patch' })
+$module = Join-Path $Repo $(if ($larp) { 'crates\larp-hle\src\modules\live_radio.rs' } else { 'crates\victory-hle\src\modules\live_radio.rs' })
+Write-Host "layer: $(if ($vodka) { 'VODKA' } elseif ($bandaid) { 'bandaid' } else { 'VIctory fork' })" -ForegroundColor Cyan
+if ($vodka) {
+    if (Get-Process vodka -ErrorAction SilentlyContinue) { throw 'vodka.exe is running: close the game first' }
+} elseif ($bandaid) {
     if (Get-Process bandaid -ErrorAction SilentlyContinue) { throw 'bandaid is running: close the game first' }
 } else {
     Get-Process victory -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -18,7 +26,8 @@ if ($bandaid) {
 if (Test-Path $module) {
     Write-Host 'patch: already applied' -ForegroundColor Yellow
     # An older version's module: the hooks in apu.rs are the same, so the file alone is brought up to date.
-    if (-not $bandaid) { Copy-Item -Force (Join-Path $pkg 'patch\live_radio.rs') $module }
+    # (VIctory forks only: bandaid and VODKA have their own copy, with LARP_ names, inside their patch.)
+    if (-not $larp) { Copy-Item -Force (Join-Path $pkg 'patch\live_radio.rs') $module }
 } else {
     $opts = @('--whitespace=nowarn')
     git -C $Repo apply --check @opts $patch
@@ -65,7 +74,29 @@ if ($bandaid) {
     return
 }
 
-# 5) the fork itself
+# 5) VODKA: vodka.exe (the launcher passes LARP_LIVE_RADIO_* through, so it needs no change)
+if ($vodka) {
+    Push-Location $Repo
+    try {
+        cargo build --release --locked -p larp
+        if ($LASTEXITCODE) { throw 'vodka.exe did not build' }
+    } finally { Pop-Location }
+    $built = Join-Path $Repo 'target\release\vodka.exe'
+    if ($Install) {
+        $to = Join-Path (Resolve-Path -LiteralPath $Install).Path 'vodka.exe'
+        if (-not (Test-Path $to)) { throw "no vodka.exe in $Install (the folder with vodka-launcher.exe)" }
+        if (-not (Test-Path "$to.orig")) { Copy-Item $to "$to.orig" }
+        Copy-Item -Force $built $to
+        Write-Host "vodka.exe installed in $Install (the original kept as vodka.exe.orig)" -ForegroundColor Green
+    } else {
+        Write-Host "built: $built" -ForegroundColor Green
+        Write-Host 'copy it over the vodka.exe of your VODKA folder (keep the original), or point Settings -> Game & Paths -> VODKA Executable at it' -ForegroundColor Yellow
+    }
+    Write-Host 'done. Next: .\scripts\Set-LiveRadio.ps1 -Vodka -Game <game folder> -Url <stream>, then start VODKA as always' -ForegroundColor Green
+    return
+}
+
+# 6) the fork itself
 Push-Location $Repo
 try {
     cargo build --release --locked -p victory

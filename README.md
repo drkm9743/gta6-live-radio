@@ -10,7 +10,8 @@ Windows). Tested on VIcious-Scarlett (RTX 3060 Laptop) with a station built on A
 applies cleanly to Marvisak/VIctory, scarlet-fps, foxhound and VIctory-Slim_Shady: their audio decoder file
 is identical. Not run on those yet.
 
-Also for **[bandaid](https://github.com/dasidk/bandaid)**: see [bandaid](#bandaid) below.
+Also for **[bandaid](https://github.com/dasidk/bandaid)** and **[VODKA](https://github.com/skuza-oss/vodka)**: see
+[bandaid](#bandaid) and [VODKA](#vodka) below.
 
 > This package holds no game files, audio or keys. Everything is read from **your own** dump.
 
@@ -110,6 +111,43 @@ and `-On` switch it. Its log is `logs\play.log`, with the lines shown above. The
 Tested with the decoder's own calls, on real packets of two stations and on both of its ways to run commands; not yet
 in the game.
 
+## VODKA
+
+[VODKA](https://github.com/skuza-oss/vodka) is a larp fork, like bandaid, but its decoder is laid out differently: it
+decodes on threads of its own (`larp-apu-N`, one fixed thread per stream, so a stream's packets stay in order) and keeps
+one decoder per stream. So it has its own patch, `patch\vodka.patch` (made against its commit `1891845`). Its launcher
+needs no change: it clears only its own `LARP_*` settings before starting the game and lets any other `LARP_*`
+variable through, so `LARP_LIVE_RADIO_*` reach `vodka.exe`.
+
+VODKA's releases are prebuilt, so the patched `vodka.exe` has to be built from its source (Rust and the Visual Studio
+C++ Build Tools; the right Rust version is fetched by itself from its `rust-toolchain.toml`).
+
+```powershell
+git clone https://github.com/skuza-oss/vodka D:\src\vodka
+
+# from this package's folder, with the game closed. -Install is your VODKA folder (the one with vodka-launcher.exe):
+# the new vodka.exe goes there, and the original is kept as vodka.exe.orig.
+.\scripts\Install-LiveRadio.ps1 -Repo 'D:\src\vodka' -Install 'D:\VODKA'
+
+# the station and the stream, saved for your Windows user (no dot needed)
+.\scripts\Set-LiveRadio.ps1 -Vodka -Game 'D:\GTA6' -Station radio_vice_city_fm -Url 'https://dagstreaming.com/public/kultura_breakz'
+```
+
+Then close and reopen the VODKA launcher and play as always. The launcher's **Console** page shows the lines listed in
+[Play](#play). `Set-LiveRadio.ps1 -Vodka -Off` turns it off (then reopen the launcher). The variables have the same
+names with `LARP_` in place of `VICTORY_`.
+
+- **VODKA updates replace `vodka.exe`.** After each update, `git pull` in `D:\src\vodka` and run `Install-LiveRadio.ps1`
+  again. If the pull conflicts in `apu.rs`, `git checkout -- crates` first, pull, then run the script.
+- Instead of `-Install` you can leave VODKA's `vodka.exe` alone and point **Settings -> Game & Paths -> VODKA
+  Executable** at `D:\src\vodka\target\release\vodka.exe`.
+- `LARP_OPUS=pure` (the other Opus decoder) and `LARP_AUDIO_ASYNC=0` (decoding on the game's own thread) both still work
+  with the live radio: the hook is after the decode, the same for both.
+
+Tested by building VODKA's real `apu.rs` and `live_radio.rs` against stand-ins for Windows and for the Opus decoder, and
+calling the decoder as the game does: the station's stream is replaced from its fourth packet on, another sound playing
+alongside and a reused stream are left untouched, inline and on VODKA's decoding threads. Not yet run in the game.
+
 ## The station logo (optional)
 
 The logos are 256x256 textures named `radio_<station>` in the loose file `data\ttdb\ui\ttdb_ui.ttpf`. Inside
@@ -188,5 +226,12 @@ la emisora elegida y suena una radio de internet dentro del propio juego.
    `VICTORY_*`, pásale lo que imprime el script con su opción de switches extra (`-Extra`/`-More`).
 3. Opcional: cambia el logo de la emisora con `logo\Find-RadioLogo.ps1`, `logo\make_logo.py` y TTPF Studio
    (instrucciones arriba).
+
+**VODKA:** `.\scripts\Install-LiveRadio.ps1 -Repo 'ruta\al\código\de\vodka' -Install 'carpeta\de\VODKA'` compila y
+copia un `vodka.exe` con la radio (guarda el original como `vodka.exe.orig`). Después,
+`.\scripts\Set-LiveRadio.ps1 -Vodka -Game 'ruta\al\juego' -Station radio_vice_city_fm -Url 'URL del stream'` guarda
+las variables `LARP_LIVE_RADIO_*` para tu usuario de Windows: cierra y vuelve a abrir el launcher de VODKA y juega
+como siempre. `-Vodka -Off` lo desactiva. Cada actualización de VODKA reemplaza `vodka.exe`: vuelve a ejecutar
+`Install-LiveRadio.ps1` tras actualizar.
 
 Limitación conocida: las frases del locutor original pueden seguir oyéndose por encima del stream.
