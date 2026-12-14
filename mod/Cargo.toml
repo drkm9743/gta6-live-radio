@@ -1,0 +1,26 @@
+[package]
+name = "kultura-breakz"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "The live radio as a VODKA native mod: kultura-breakz.dll in VODKA's mods folder, no rebuilt vodka.exe."
+
+[lib]
+name = "kultura_breakz"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+larp-core = { path = "larp-core" }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+
+[lints.rust]
+# `--cfg check_windows`: type-checks the Windows side on another system (cargo check only).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(check_windows)'] }
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 1
+lto = true
