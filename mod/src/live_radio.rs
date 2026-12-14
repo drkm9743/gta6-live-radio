@@ -8,8 +8,11 @@
 //! radio: its volume, the sound inside a car, the pause when the station is changed or the car is left.
 //!
 //! Other switches: `LARP_LIVE_RADIO_FFMPEG` (default `ffmpeg` on the path), `LARP_LIVE_RADIO_GAIN` (default 1.0),
-//! `LARP_LIVE_RADIO_BUFFER_MS` (default 3000: kept ahead for the title's read-ahead; older sound is dropped, so the
-//! stream stays live), `LARP_LIVE_RADIO_TRACE=1` (says what else plays beside the station).
+//! `LARP_LIVE_RADIO_BUFFER_MS` (default 6000: kept ahead for the title's read-ahead; older sound is dropped, so the
+//! stream stays live), `LARP_LIVE_RADIO_LEAD_MS` (default 2000, at most half the buffer: how far behind what has been
+//! read the station plays, so that the game's bursts of decoding and the stream's bursts of arriving do not run it dry;
+//! after running dry it waits for that much again, with fades instead of clicks), `LARP_LIVE_RADIO_TRACE=1` (says what
+//! else plays beside the station).
 //!
 //! An index of version 3 also lists packets to silence: the station's DJ lines (`radioindex mute`), which the title
 //! plays as sounds of their own over the station. A stream that plays one, while the station has just been heard, is
@@ -38,6 +41,8 @@ const LEAVE: u8 = 24;
 /// A clip several stations play is the station's when the station was last heard at most this long before (ms).
 const SHARED_AFTER: u64 = 5_000;
 const RATE: usize = 48_000;
+/// Frames a stream fades in or out over (2.5 ms).
+const FADE: usize = 120;
 
 /// FNV-1a, 64-bit. `radioindex` hashes with the same function.
 fn fnv64(bytes: &[u8]) -> u64 {
@@ -57,6 +62,8 @@ pub(crate) struct StreamLive {
     on: bool,
     /// The next frame of the sound this stream plays, once it has played one.
     at: Option<u64>,
+    /// Waiting for the stream to be `Live::lead` ahead of `at` again (at the start, or after it ran dry): silence.
+    waiting: bool,
     /// For `LARP_LIVE_RADIO_TRACE=1`.
     was_on: bool,
     packets: u32,
@@ -91,22 +98,47 @@ impl Sound {
         self.base += over as u64;
     }
 
-    /// Fills `pcm` (`channels` interleaved) from a stream's place on and moves the place; silence where the sound
-    /// ends. The frames that were silent.
-    fn play(&mut self, at: &mut Option<u64>, pcm: &mut [f32], channels: usize, gain: f32) -> usize {
+    /// Fills `pcm` (`channels` interleaved) from a stream's place on and moves the place. The game decodes in bursts
+    /// (more so at a low frame rate) and the stream arrives in bursts too, so a stream plays `lead` frames behind
+    /// what has been read: one that starts, or that ran dry, stays silent (`waiting`) until that much is read ahead
+    /// of it, and fades in; one about to run dry fades out. The frames that were silent.
+    fn play(&mut self, at: &mut Option<u64>, waiting: &mut bool, pcm: &mut [f32], channels: usize, gain: f32, lead: u64) -> usize {
         let end = self.base + self.frames.len() as u64;
-        let mut place = at.unwrap_or(self.played).clamp(self.base, end);
-        let mut silent = 0;
-        for frame in pcm.chunks_exact_mut(channels.max(1)) {
-            let [l, r] = match self.frames.get((place - self.base) as usize) {
-                Some(&f) => {
-                    place += 1;
-                    f
-                }
-                None => {
-                    silent += 1;
-                    [0.0; 2]
-                }
+        let ch = channels.max(1);
+        let n = pcm.len() / ch;
+        let mut place = match *at {
+            Some(p) => p,
+            None if lead == 0 => self.played,
+            None => {
+                // Joins the others where they are if they play within `lead` of the end; else `lead` behind it, and
+                // waits if that much is not read yet (the stream has just opened).
+                let target = end.saturating_sub(lead);
+                let joined = self.played != 0 && self.played >= target;
+                let p = if joined { self.played } else { target }.clamp(self.base, end);
+                *waiting = !joined && end - p < lead;
+                p
+            }
+        }
+        .clamp(self.base, end);
+        let mut fade_in = false;
+        if *waiting && end - place >= lead {
+            (*waiting, fade_in) = (false, true);
+        }
+        let ahead = if *waiting { 0 } else { (end - place) as usize };
+        if !*waiting && ahead < n {
+            *waiting = true;
+        }
+        let playing = ahead.min(n);
+        for (i, frame) in pcm.chunks_exact_mut(ch).enumerate() {
+            let [l, r] = if i < playing {
+                let f = self.frames[(place - self.base) as usize];
+                place += 1;
+                // Fades over 2.5 ms: in after waiting, out before running dry.
+                let ramp = if fade_in { (i as f32 / FADE as f32).min(1.0) } else { 1.0 }
+                    * if playing < n { ((playing - 1 - i) as f32 / FADE as f32).min(1.0) } else { 1.0 };
+                [f[0] * ramp, f[1] * ramp]
+            } else {
+                [0.0; 2]
             };
             match frame {
                 [m] => *m = (l + r) * 0.5 * gain,
@@ -116,7 +148,7 @@ impl Sound {
         }
         *at = Some(place);
         self.played = self.played.max(place);
-        silent
+        n - playing
     }
 }
 
@@ -136,6 +168,8 @@ struct Live {
     gain: f32,
     /// The most frames kept.
     cap: usize,
+    /// How far behind what has been read a stream plays, in frames (`LARP_LIVE_RADIO_LEAD_MS`).
+    lead: u64,
     trace: bool,
     sound: Mutex<Sound>,
     /// When a stream last played the station (ms on `clock_ms`, 0: never).
@@ -211,13 +245,15 @@ pub(crate) fn prepare() {
                 }
             };
             let gain = set("LARP_LIVE_RADIO_GAIN").and_then(|v| v.parse::<f32>().ok()).filter(|g| g.is_finite());
-            let ms = set("LARP_LIVE_RADIO_BUFFER_MS").and_then(|v| v.parse::<usize>().ok()).unwrap_or(3000);
+            let ms = set("LARP_LIVE_RADIO_BUFFER_MS").and_then(|v| v.parse::<usize>().ok()).unwrap_or(6000);
+            let lead = set("LARP_LIVE_RADIO_LEAD_MS").and_then(|v| v.parse::<usize>().ok()).unwrap_or(2000);
             let live = Live::new(
                 index,
                 url,
                 set("LARP_LIVE_RADIO_FFMPEG").unwrap_or_else(|| "ffmpeg".into()),
                 gain.unwrap_or(1.0).clamp(0.0, 4.0),
                 ms.clamp(200, 20_000),
+                lead.clamp(0, 10_000),
                 larp_core::switch::on("LARP_LIVE_RADIO_TRACE"),
             );
             tracing::info!(
@@ -265,13 +301,15 @@ pub(crate) fn after_decode(state: &mut StreamLive, stream: usize, packet: &[u8],
 }
 
 impl Live {
-    fn new(index: Index, url: String, ffmpeg: String, gain: f32, ms: usize, trace: bool) -> Live {
+    fn new(index: Index, url: String, ffmpeg: String, gain: f32, ms: usize, lead_ms: usize, trace: bool) -> Live {
         Live {
             index,
             url,
             ffmpeg,
             gain,
             cap: RATE * ms / 1000,
+            // At most half of what is kept, so that a stream that waited has its lead before older sound is dropped.
+            lead: (RATE * lead_ms.min(ms / 2) / 1000) as u64,
             trace,
             sound: Mutex::new(Sound::default()),
             heard: AtomicU64::new(0),
@@ -286,7 +324,7 @@ impl Live {
         }
         if state.on {
             self.started.call_once(|| self.start());
-            let silent = self.lock().play(&mut state.at, pcm, channels, self.gain) as u64;
+            let silent = self.lock().play(&mut state.at, &mut state.waiting, pcm, channels, self.gain, self.lead) as u64;
             STARVED.fetch_add(silent, Relaxed);
             FILLED.fetch_add((pcm.len() / channels.max(1)) as u64 - silent, Relaxed);
         }
@@ -396,7 +434,9 @@ impl Live {
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
+            // Above the game's own threads: a CPU-bound game must not starve the stream.
+            const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+            command.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS);
         }
         let mut child = match command.spawn() {
             Ok(c) => c,
@@ -443,7 +483,7 @@ mod tests {
             h
         };
         let index = Index { own: hashes(0..100), shared: hashes(100..200), mute: hashes(300..400) };
-        let live = Box::leak(Box::new(Live::new(index, String::new(), String::new(), 1.0, 1000, false)));
+        let live = Box::leak(Box::new(Live::new(index, String::new(), String::new(), 1.0, 1000, 0, false)));
         // (No ffmpeg in a test.)
         live.started.call_once(|| {});
         live
@@ -592,12 +632,13 @@ mod tests {
         let mut sound = Sound::default();
         sound.push(&frames(0, 100), 100);
         let (mut a, mut b) = (None, None);
+        let (mut wa, mut wb) = (false, false);
         let mut pcm = [0.0f32; 20];
-        assert_eq!(sound.play(&mut a, &mut pcm, 2, 1.0), 0);
+        assert_eq!(sound.play(&mut a, &mut wa, &mut pcm, 2, 1.0, 0), 0);
         // One that starts joins where the other is; then each has its own place.
-        sound.play(&mut b, &mut pcm, 2, 1.0);
+        sound.play(&mut b, &mut wb, &mut pcm, 2, 1.0, 0);
         assert_eq!(pcm[0], 10.0);
-        sound.play(&mut a, &mut pcm, 2, 1.0);
+        sound.play(&mut a, &mut wa, &mut pcm, 2, 1.0, 0);
         assert_eq!(pcm[0], 10.0);
     }
 
@@ -606,14 +647,45 @@ mod tests {
         let mut sound = Sound::default();
         sound.push(&frames(0, 150), 100);
         let mut at = Some(7);
+        let mut waiting = false;
         let mut mono = [9.0f32; 101];
-        assert_eq!(sound.play(&mut at, &mut mono, 1, 2.0), 1);
-        assert_eq!((mono[0], mono[100], at), (0.0, 0.0, Some(150)));
+        assert_eq!(sound.play(&mut at, &mut waiting, &mut mono, 1, 2.0, 0), 1);
+        assert_eq!((mono[0], mono[100], at, waiting), (0.0, 0.0, Some(150), true));
         let mut stereo = [9.0f32; 2];
-        at = None;
+        (at, waiting) = (None, false);
         sound.push(&frames(150, 1), 100);
-        sound.play(&mut at, &mut stereo, 2, 2.0);
+        sound.play(&mut at, &mut waiting, &mut stereo, 2, 2.0, 0);
         assert_eq!(stereo, [300.0, -300.0]);
+    }
+
+    #[test]
+    fn a_stream_plays_its_lead_behind_and_waits_for_it_again_when_dry() {
+        let mut sound = Sound::default();
+        let (mut at, mut waiting) = (None, false);
+        let mut pcm = vec![9.0f32; 2 * 200];
+        // Not yet `lead` (1000) read: silence, waiting at the start.
+        sound.push(&frames(0, 600), 4000);
+        assert_eq!(sound.play(&mut at, &mut waiting, &mut pcm, 2, 1.0, 1000), 200);
+        assert!(waiting && pcm.iter().all(|&v| v == 0.0));
+        // Once it is: from where it waited, faded in.
+        sound.push(&frames(600, 600), 4000);
+        assert_eq!(sound.play(&mut at, &mut waiting, &mut pcm, 2, 1.0, 1000), 0);
+        assert!(!waiting);
+        assert_eq!(pcm[0], 0.0);
+        assert!(pcm[2 * 10] > 0.0 && pcm[2 * 10] < 10.0, "half way in at frame 10: {}", pcm[2 * 10]);
+        assert_eq!(pcm[2 * 150], 150.0);
+        // It runs dry: what is left, faded out, then silence, and it waits again.
+        let mut long = vec![9.0f32; 2 * 1200];
+        assert_eq!(sound.play(&mut at, &mut waiting, &mut long, 2, 1.0, 1000), 200);
+        assert!(waiting);
+        assert_eq!(long[2 * 999], 0.0);
+        assert_eq!(long[2 * 800], 1000.0);
+        assert_eq!(&long[2 * 1000..], &vec![0.0; 2 * 200][..]);
+        // A stream that starts once plenty is read joins `lead` behind the end, and plays at once.
+        sound.push(&frames(1200, 3000), 4000);
+        let (mut b, mut wb) = (None, false);
+        assert_eq!(sound.play(&mut b, &mut wb, &mut pcm, 2, 1.0, 1000), 0);
+        assert_eq!(b, Some(4200 - 1000 + 200));
     }
 
     /// The whole reader with a real ffmpeg (`LARP_TEST_RADIO_URL`, or a file): `cargo test -- --ignored`.
@@ -621,11 +693,13 @@ mod tests {
     #[ignore = "needs ffmpeg and LARP_TEST_RADIO_URL"]
     fn reads_a_stream() {
         let url = std::env::var("LARP_TEST_RADIO_URL").expect("LARP_TEST_RADIO_URL");
-        let live: &'static Live = Box::leak(Box::new(Live::new(Index::default(), url, "ffmpeg".into(), 1.0, 3000, false)));
+        let live: &'static Live = Box::leak(Box::new(Live::new(Index::default(), url, "ffmpeg".into(), 1.0, 3000, 1000, false)));
         std::thread::spawn(|| live.read());
         std::thread::sleep(Duration::from_secs(10));
         let mut pcm = vec![0f32; RATE];
-        assert_eq!(live.lock().play(&mut None, &mut pcm, 2, 1.0), 0, "half a second of sound");
+        let mut waiting = false;
+        live.lock().play(&mut None, &mut waiting, &mut pcm, 2, 1.0, live.lead);
+        assert_eq!(live.lock().play(&mut None, &mut waiting, &mut pcm, 2, 1.0, live.lead), 0, "half a second of sound");
         let loud = pcm.iter().fold(0f32, |m, v| m.max(v.abs()));
         println!("loudest sample {loud}");
         assert!(loud > 0.001 && loud < 4.0);
