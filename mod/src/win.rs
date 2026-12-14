@@ -32,6 +32,8 @@ unsafe extern "system" {
         written: *mut usize,
     ) -> i32;
     fn DisableThreadLibraryCalls(module: Handle) -> i32;
+    fn VirtualProtect(address: *const c_void, size: usize, protect: u32, old: *mut u32) -> i32;
+    fn GetLastError() -> u32;
 }
 
 const DLL_PROCESS_ATTACH: u32 = 1;
