@@ -171,6 +171,11 @@ byte), DJ lines included, before the game reads its samples. What it does goes t
 - **One or the other.** Under a `vodka.exe` built with the patch the mod stays off (it says so in its log);
   `Install-VodkaMod.ps1` puts back the official `vodka.exe` (`vodka.exe.orig`) when it finds the patched one.
 - The launcher's **Mods** page lists it: switch it off there, or `Install-VodkaMod.ps1 -Vodka ... -Remove`.
+- **Adverts.** The game draws a station's adverts from more than its list in SixFM's data shows, so `radioindex` hashes
+  every station's clips of the station's advert categories (its spoken pools that other stations share), as shared
+  clips (the station's only right after it). An index made before this misses those: rebuild it with
+  `Set-LiveRadio.ps1 ... -Reindex` (and `-Schedule` again for the DJ lines). An advert that is the first thing heard
+  when the radio comes on still plays as it is, until the station's own sound.
 - If the game connects to the decoder before the mod is in place, the radio plays as usual and the log says so.
 - Tested on Linux: finding the import slots in a mapped image (prepared by VODKA or not, bound or not, with or without
   lookup tables), and the results' samples (interleaved, deinterleaved, mono, unaligned) going through the live radio

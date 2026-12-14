@@ -54,7 +54,19 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements
 }
 
-# 3) the mod
+# 3) radioindex (the station's index, its DJ lines, its texts) + the station list it reads (SixFM's app_stations.json)
+$tool = Join-Path $pkg 'tools\radioindex'
+Push-Location $tool
+try {
+    cargo build --release
+    if ($LASTEXITCODE) { throw 'radioindex did not build' }
+    $json = Join-Path $tool 'target\release\app_stations.json'
+    if (-not (Test-Path $json)) {
+        Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/jaylikesbunda/SixFM/27bf30ee27e5e418778ec10513058071432233b1/src-tauri/data/app_stations.json' -OutFile $json
+    }
+} finally { Pop-Location }
+
+# 4) the mod
 $src = Join-Path $pkg 'mod'
 Push-Location $src
 try {
@@ -66,7 +78,7 @@ if (Test-Path "$dll.disabled") { Remove-Item -Force "$dll.disabled" }
 Copy-Item -Force (Join-Path $src 'target\release\kultura_breakz.dll') $dll
 Write-Host "installed: $dll" -ForegroundColor Green
 
-# 4) native mods must be on in the launcher
+# 5) native mods must be on in the launcher
 $config = Join-Path $env:APPDATA 'app.skuza.vodka\launcher-config.json'
 if (Test-Path $config) {
     try {

@@ -86,12 +86,10 @@ fn run() -> Result<(), String> {
         .flatten()
         .filter_map(|c| c["awc_offset"].as_u64())
         .collect();
-    offsets.sort_unstable();
-    offsets.dedup();
 
     // The clips other stations play too (adverts): hashed apart, as the layer takes them for this station's only
     // when it has just been heard.
-    let others: HashSet<u64> = stations
+    let mut others: HashSet<u64> = stations
         .iter()
         .filter(|(other, _)| *other != id)
         .filter_map(|(_, s)| s["pools"].as_object())
@@ -100,6 +98,38 @@ fn run() -> Result<(), String> {
         .flatten()
         .filter_map(|c| c["awc_offset"].as_u64())
         .collect();
+    // The advert categories: the station's pools of spoken clips that other stations play too. The game draws its
+    // adverts from more than the station's list shows, so every station's clips of those categories are hashed (as
+    // shared: the station's only right after it).
+    let ad_categories: Vec<&String> = station["pools"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, v)| {
+            v.as_array().is_some_and(|clips| {
+                clips.iter().any(|c| {
+                    c["role"].as_str() != Some("music") && c["awc_offset"].as_u64().is_some_and(|o| others.contains(&o))
+                })
+            })
+        })
+        .map(|(k, _)| k)
+        .collect();
+    let ads: HashSet<u64> = stations
+        .values()
+        .filter_map(|s| s["pools"].as_object())
+        .flat_map(|p| p.iter().filter(|(k, _)| ad_categories.contains(k)).map(|(_, v)| v))
+        .filter_map(|v| v.as_array())
+        .flatten()
+        .filter_map(|c| c["awc_offset"].as_u64())
+        .collect();
+    let added = ads.iter().filter(|o| !offsets.contains(o)).count();
+    offsets.extend(ads.iter().copied());
+    others.extend(ads.iter().copied());
+    offsets.sort_unstable();
+    offsets.dedup();
+    if added > 0 {
+        eprintln!("advert categories {ad_categories:?}: {added} adverts of other stations hashed too");
+    }
 
     let mut f = File::open(rpf).map_err(|e| format!("{rpf}: {e}"))?;
     let size = f.metadata().map_err(|e| e.to_string())?.len();
