@@ -35,6 +35,7 @@ unsafe extern "system" {
 }
 
 const DLL_PROCESS_ATTACH: u32 = 1;
+const PAGE_READWRITE: u32 = 0x04;
 
 type ConnectFn = unsafe extern "system" fn(*const ConnectInput, *mut c_void, *mut *mut c_void) -> i32;
 type DequeueFn = unsafe extern "system" fn(*mut c_void, *mut ApuResult) -> i32;
@@ -128,26 +129,36 @@ fn slot(image: &Mapped, rva: u32) -> &'static AtomicU64 {
     unsafe { &*((image.base + rva as usize) as *const AtomicU64) }
 }
 
-/// Puts `ours` in the slot if it still holds `theirs`. Through `WriteProcessMemory`, which makes the read-only page
-/// writable for the write and puts it back, and fails (rather than faulting) if anything is amiss.
-fn swap(image: &Mapped, rva: u32, theirs: u64, ours: usize) -> bool {
+/// Puts `ours` in the slot if it still holds `theirs`: as VODKA writes its own import hooks (the page made writable
+/// for the write, then put back), else through `WriteProcessMemory`.
+fn swap(image: &Mapped, rva: u32, theirs: u64, ours: usize) -> Result<(), String> {
     let at = slot(image, rva);
-    if at.load(Ordering::Acquire) != theirs {
-        return false;
+    let address = (image.base + rva as usize) as *mut c_void;
+    let mut old = 0;
+    // SAFETY: the slot's 8 bytes, inside the image.
+    if unsafe { VirtualProtect(address, 8, PAGE_READWRITE, &mut old) } != 0 {
+        let done = at.compare_exchange(theirs, ours as u64, Ordering::AcqRel, Ordering::Acquire);
+        let mut ignored = 0;
+        // SAFETY: putting back the protection we changed.
+        unsafe { VirtualProtect(address, 8, old, &mut ignored) };
+        return done
+            .map(|_| ())
+            .map_err(|now| format!("the slot changed meanwhile ({now:#x})"));
     }
+    // SAFETY: plain query of this thread's last error.
+    let protect_error = unsafe { GetLastError() };
     let value = ours as u64;
     let mut written = 0usize;
     // SAFETY: 8 bytes of our own process, inside the image; `value` lives across the call.
-    let ok = unsafe {
-        WriteProcessMemory(
-            GetCurrentProcess(),
-            (image.base + rva as usize) as *mut c_void,
-            (&raw const value).cast(),
-            8,
-            &mut written,
-        )
-    };
-    ok != 0 && written == 8 && at.load(Ordering::Acquire) == value
+    let ok = unsafe { WriteProcessMemory(GetCurrentProcess(), address, (&raw const value).cast(), 8, &mut written) };
+    if ok != 0 && written == 8 && at.load(Ordering::Acquire) == value {
+        return Ok(());
+    }
+    // SAFETY: as above.
+    let write_error = unsafe { GetLastError() };
+    Err(format!(
+        "VirtualProtect error {protect_error}, WriteProcessMemory error {write_error}"
+    ))
 }
 
 /// Bytes of the image's import slots, around `slots`: to see VODKA done with them.
@@ -281,15 +292,19 @@ fn hook(image: &Mapped, slots: &[pe::Slot]) -> bool {
             _ => continue,
         };
         store.store(theirs as usize, Ordering::Release);
-        if swap(image, s.rva, theirs, ours) {
-            tracing::info!(function = %s.name, "taken over");
-        } else {
-            tracing::warn!(function = %s.name, "could not be taken over");
+        match swap(image, s.rva, theirs, ours) {
+            Ok(()) => tracing::info!(function = %s.name, "taken over"),
+            Err(e) => {
+                store.store(0, Ordering::Release);
+                tracing::warn!(function = %s.name, "could not be taken over: {e}");
+            }
         }
     }
-    let ok = DEQUEUE.load(Ordering::Acquire) != 0;
+    let ok = DEQUEUE.load(Ordering::Acquire) != 0 && CONNECT.load(Ordering::Acquire) != 0;
     if ok {
         tracing::info!("live radio: in place; decoded packets of the station take the stream's sound");
+    } else {
+        tracing::warn!("live radio: not in place; the radio plays as usual");
     }
     ok
 }
