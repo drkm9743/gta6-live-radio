@@ -74,10 +74,10 @@ index cb727e0..6bbf807 100644
          .min(command.frame_count as usize)
 diff --git a/crates/larp-hle/src/modules/live_radio.rs b/crates/larp-hle/src/modules/live_radio.rs
 new file mode 100644
-index 0000000..4979aed
+index 0000000..00c6821
 --- /dev/null
 +++ b/crates/larp-hle/src/modules/live_radio.rs
-@@ -0,0 +1,559 @@
+@@ -0,0 +1,633 @@
 +//! VODKA: live radio (`LARP_LIVE_RADIO_INDEX` and `LARP_LIVE_RADIO_URL`; off unless both are set): an internet
 +//! stream plays in place of one of the title's radio stations.
 +//!
@@ -90,6 +90,10 @@ index 0000000..4979aed
 +//! Other switches: `LARP_LIVE_RADIO_FFMPEG` (default `ffmpeg` on the path), `LARP_LIVE_RADIO_GAIN` (default 1.0),
 +//! `LARP_LIVE_RADIO_BUFFER_MS` (default 3000: kept ahead for the title's read-ahead; older sound is dropped, so the
 +//! stream stays live), `LARP_LIVE_RADIO_TRACE=1` (says what else plays beside the station).
++//!
++//! An index of version 3 also lists packets to silence: the station's DJ lines (`radioindex mute`), which the title
++//! plays as sounds of their own over the station. A stream that plays one, while the station has just been heard, is
++//! silenced until it plays something else.
 +//!
 +//! From drkm9743's gta6-live-radio 1.0 (GPL-3.0-or-later). What differs here: the index is read off the title's
 +//! threads; every decoder stream that plays the station has a place of its own in the sound (two at once, as in a
@@ -140,6 +144,9 @@ index 0000000..4979aed
 +    head: [u8; 24],
 +    head_len: u8,
 +    since_ms: u64,
++    /// Plays one of the lines to silence (`Index::mute`), and how many longer packets since did not match.
++    muting: bool,
++    mute_misses: u8,
 +}
 +
 +/// The sound read and not yet dropped, as stereo frames counted from the start.
@@ -193,11 +200,13 @@ index 0000000..4979aed
 +    }
 +}
 +
-+/// The hashes of a station's packets, sorted: those of its own clips, and those of clips other stations play too.
++/// The hashes of a station's packets, sorted: those of its own clips, those of clips other stations play too, and
++/// those to silence (its DJ lines).
 +#[derive(Debug, Default, PartialEq)]
 +struct Index {
 +    own: Vec<u64>,
 +    shared: Vec<u64>,
++    mute: Vec<u64>,
 +}
 +
 +struct Live {
@@ -237,6 +246,7 @@ index 0000000..4979aed
 +    let long = match bytes.get(..8) {
 +        Some(b"VRIX\x01\0\0\0") => 1,
 +        Some(b"VRIX\x02\0\0\0") => 2,
++        Some(b"VRIX\x03\0\0\0") => 3,
 +        _ => return Err("not a radioindex file".into()),
 +    };
 +    let (words, rest) = bytes[8..].as_chunks::<8>();
@@ -251,8 +261,9 @@ index 0000000..4979aed
 +        h.dedup();
 +        h
 +    };
-+    let (own, shared) = hashes.split_at(counts[0] as usize);
-+    Ok(Index { own: sorted(own), shared: sorted(shared) })
++    let (own, rest) = hashes.split_at(counts[0] as usize);
++    let (shared, mute) = rest.split_at(counts.get(1).map_or(rest.len(), |&n| n as usize));
++    Ok(Index { own: sorted(own), shared: sorted(shared), mute: sorted(mute) })
 +}
 +
 +/// `url` for the log, without what may be private in it (a name and password, a query).
@@ -291,6 +302,7 @@ index 0000000..4979aed
 +            );
 +            tracing::info!(
 +                hashes = live.index.own.len(),
++                muted = live.index.mute.len(),
 +                shared = live.index.shared.len(),
 +                url = shown(&live.url),
 +                gain = live.gain,
@@ -349,6 +361,9 @@ index 0000000..4979aed
 +
 +    fn packet(&'static self, state: &mut StreamLive, stream: usize, packet: &[u8], pcm: &mut [f32], channels: usize) {
 +        self.look(state, stream, packet);
++        if state.muting && !state.on {
++            pcm.fill(0.0);
++        }
 +        if state.on {
 +            self.started.call_once(|| self.start());
 +            let silent = self.lock().play(&mut state.at, pcm, channels, self.gain) as u64;
@@ -380,6 +395,24 @@ index 0000000..4979aed
 +        state.packets = state.packets.saturating_add(1);
 +        if packet.len() >= MIN_PACKET {
 +            let hash = fnv64(packet);
++            if !self.index.mute.is_empty() {
++                let heard = self.heard.load(Relaxed);
++                let near = heard != 0 && clock_ms().saturating_sub(heard) <= SHARED_AFTER;
++                if self.index.mute.binary_search(&hash).is_ok() {
++                    if near && !state.muting {
++                        state.muting = true;
++                        if self.trace {
++                            tracing::info!(stream, "live radio: a DJ line of the station plays on this stream; silenced");
++                        }
++                    }
++                    state.mute_misses = 0;
++                } else if state.muting {
++                    state.mute_misses = state.mute_misses.saturating_add(1);
++                    if state.mute_misses >= LEAVE {
++                        state.muting = false;
++                    }
++                }
++            }
 +            // (A shared clip that plays on as the station stays the station's, however long it is.)
 +            let shared = || {
 +                let heard = self.heard.load(Relaxed);
@@ -477,7 +510,8 @@ index 0000000..4979aed
 +mod tests {
 +    use super::*;
 +
-+    /// A packet of the station (`seed` under 100), of a clip others play too (under 200) or of another sound.
++    /// A packet of the station (`seed` under 100), of a clip others play too (under 200), of its DJ's lines (300 to
++    /// 399) or of another sound.
 +    fn packet(seed: u32) -> Vec<u8> {
 +        (0..64u32).map(|i| (seed.wrapping_mul(2_654_435_761).wrapping_add(i * 97) >> 7) as u8).collect()
 +    }
@@ -488,7 +522,7 @@ index 0000000..4979aed
 +            h.sort_unstable();
 +            h
 +        };
-+        let index = Index { own: hashes(0..100), shared: hashes(100..200) };
++        let index = Index { own: hashes(0..100), shared: hashes(100..200), mute: hashes(300..400) };
 +        let live = Box::leak(Box::new(Live::new(index, String::new(), String::new(), 1.0, 1000, false)));
 +        // (No ffmpeg in a test.)
 +        live.started.call_once(|| {});
@@ -510,12 +544,12 @@ index 0000000..4979aed
 +        let mut file = b"VRIX\x01\0\0\0\x02\0\0\0\0\0\0\0".to_vec();
 +        file.extend(9u64.to_le_bytes());
 +        file.extend(3u64.to_le_bytes());
-+        assert_eq!(index_in(&file), Ok(Index { own: vec![3, 9], shared: vec![] }));
++        assert_eq!(index_in(&file), Ok(Index { own: vec![3, 9], shared: vec![], mute: vec![] }));
 +        let mut two = b"VRIX\x02\0\0\0\x02\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0".to_vec();
 +        for h in [9u64, 3, 5] {
 +            two.extend(h.to_le_bytes());
 +        }
-+        assert_eq!(index_in(&two), Ok(Index { own: vec![3, 9], shared: vec![5] }));
++        assert_eq!(index_in(&two), Ok(Index { own: vec![3, 9], shared: vec![5], mute: vec![] }));
 +        assert!(index_in(&two[..two.len() - 8]).is_err());
 +        assert!(index_in(&file[..31]).is_err());
 +        assert!(index_in(b"VRIX").is_err());
@@ -591,6 +625,46 @@ index 0000000..4979aed
 +        assert!((110..150).all(|seed| !play(&mut later, seed)));
 +        // One already playing as the station plays on.
 +        assert!(play(&mut advert, 111));
++    }
++
++    #[test]
++    fn index_reads_lines_to_silence() {
++        let mut three = b"VRIX\x03\0\0\0".to_vec();
++        for n in [1u64, 1, 2, 9, 5, 7, 4] {
++            three.extend(n.to_le_bytes());
++        }
++        assert_eq!(index_in(&three), Ok(Index { own: vec![9], shared: vec![5], mute: vec![4, 7] }));
++        three.truncate(three.len() - 8);
++        assert!(index_in(&three).is_err());
++    }
++
++    #[test]
++    fn the_djs_lines_are_silenced_while_the_station_is_heard() {
++        let live = station();
++        live.lock().push(&frames(1, 1000), live.cap);
++        let play = |s: &mut StreamLive, seed: u32| {
++            let mut pcm = [9.0f32; 4];
++            live.packet(s, 0, &packet(seed), &mut pcm, 2);
++            pcm
++        };
++        // The station not heard: its DJ's lines play (another station could have them).
++        live.heard.store(0, Relaxed);
++        let mut early = StreamLive::default();
++        assert!((300..310).all(|seed| play(&mut early, seed) == [9.0; 4]));
++        // The station heard: a line on another stream is silent, from its first packet.
++        let mut radio = StreamLive::default();
++        (0..10).for_each(|seed| {
++            play(&mut radio, seed);
++        });
++        let mut line = StreamLive::default();
++        assert_eq!(play(&mut line, 310), [0.0; 4]);
++        // Short gaps in the line stay silent; a run of other sound is heard again.
++        for seed in 2000..2023 {
++            assert_eq!(play(&mut line, seed), [0.0; 4]);
++        }
++        assert_eq!(play(&mut line, 2023), [9.0; 4]);
++        // The station itself is not silenced by it.
++        assert_ne!(play(&mut radio, 10), [0.0; 4]);
 +    }
 +
 +    #[test]

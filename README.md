@@ -148,6 +148,47 @@ Tested by building VODKA's real `apu.rs` and `live_radio.rs` against stand-ins f
 calling the decoder as the game does: the station's stream is replaced from its fourth packet on, another sound playing
 alongside and a reused stream are left untouched, inline and on VODKA's decoding threads. Not yet run in the game.
 
+## The DJ's lines (VODKA)
+
+The title plays its DJ's lines (song intros and outros, time of day, weather, the way into the adverts) as sounds of
+their own, over the station, so they are heard over the stream. With VODKA's patch they are silenced: their packets
+are added to the index, and a sound that plays them while the station is on is muted.
+
+The station's DJ lines are listed by [GTA-VI-RadioSimulator](https://github.com/CherryXIV/GTA-VI-RadioSimulator)
+(it reads them from your own files and changes nothing). Install the .NET 10 Desktop Runtime, unzip its release, and:
+
+```powershell
+.\RadioSim.exe --game 'E:\GTA6' --export 'E:\radiowork\schedule.json'
+.\scripts\Set-LiveRadio.ps1 -Vodka -Game 'E:\GTA6' -Station radio_vice_city_fm -Url '...' -Schedule 'E:\radiowork\schedule.json'
+```
+
+(`radioindex mute <audio.rpf> <index> <schedule.json> <station>` is the step on its own.) An index with lines to
+silence is of version 3: only the layer of `patch\vodka.patch` reads it so far, so leave `-Schedule` out with VIctory
+or bandaid.
+
+## The station's name and its songs' texts (optional)
+
+The radio wheel shows the station's name and the artist and title of the song the game thinks it plays. Both come
+from the game's text tables in `data.rpf`; `Set-RadioText.ps1` changes them there, in place, with the game closed:
+
+```powershell
+.\scripts\Set-RadioText.ps1 -Game 'E:\GTA6' -Schedule 'E:\radiowork\schedule.json' -Station radio_vice_city_fm `
+    -Name 'Kultura Breakz' -Artist 'DJ KULTÜR' -Title 'Kultura Breakz'
+.\scripts\Set-RadioText.ps1 -Game 'E:\GTA6' -Restore      # puts the original texts back
+```
+
+How, without touching the archive's encrypted index (see `tools\radioindex\src\text.rs`): the text tables are zlib
+pages; every changed page is compressed again with libdeflate (which gives Rockstar's own pages back byte for byte)
+and filled with empty deflate blocks to its exact old length, and no string moves. All the station's songs are pointed
+at one artist and one title. The new name goes in a string the table keeps twice (one copy is kept, both its labels
+point at it, the other copy is free), so no other text of the game changes. Every page is inflated and compared before
+it is written; the originals go to `data.rpf.radio-text.bak`, and `-Restore` puts them back byte for byte.
+
+- The name is changed in the English and Spanish tables (`-AllLanguages`: every one it fits back in; Polish does not
+  so far). The songs are changed in every language.
+- The texts are fixed: the game cannot show the stream's own "now playing".
+- Made and checked against the Xbox build 1.0.2.1's `data.rpf`. A game update brings new pages: run it again.
+
 ## The station logo (optional)
 
 The logos are 256x256 textures named `radio_<station>` in the loose file `data\ttdb\ui\ttdb_ui.ttpf`. Inside
@@ -174,11 +215,9 @@ it as DDS in step 3; `radio_vice_city_fm`'s texture is BC7).
 
 ## Known limits
 
-- **The station's original DJ lines can still be heard over the stream.** The index covers the clips SixFM
-  lists (songs, idents, ads). The DJ's talk-overs live in separate speech banks that aren't indexed yet.
-  `VICTORY_LIVE_RADIO_TRACE=1` plus `radioindex find` / `radioindex add` (see `radioindex` with no
-  arguments) are there to find those banks and add them to the index.
-- The station keeps its name on the wheel: names are in the game's text tables, not touched here.
+- **The station's original DJ lines can still be heard over the stream** with VIctory and bandaid: their
+  silencing (see [The DJ's lines](#the-djs-lines-vodka)) is in VODKA's patch only so far.
+- The station keeps its name on the wheel unless [its texts are changed](#the-stations-name-and-its-songs-texts-optional).
 - Tuning in during an ad break plays the game's own ads until the station's next clip. Leaving the station for another
   one less than 5 s before its ad break can carry the stream into those ads.
 - The first ~0.1 s after tuning in is silent while the stream fills.
@@ -233,5 +272,11 @@ copia un `vodka.exe` con la radio (guarda el original como `vodka.exe.orig`). De
 las variables `LARP_LIVE_RADIO_*` para tu usuario de Windows: cierra y vuelve a abrir el launcher de VODKA y juega
 como siempre. `-Vodka -Off` lo desactiva. Cada actualización de VODKA reemplaza `vodka.exe`: vuelve a ejecutar
 `Install-LiveRadio.ps1` tras actualizar.
+
+**Frases del DJ (VODKA):** exporta la programación con GTA-VI-RadioSimulator (`RadioSim.exe --game <juego> --export
+schedule.json`) y añade `-Schedule schedule.json` a `Set-LiveRadio.ps1`: las frases del DJ de la emisora se silencian.
+**Nombre y textos:** `Set-RadioText.ps1 -Game <juego> -Schedule schedule.json -Name 'Kultura Breakz' -Artist 'DJ KULTÜR'
+-Title 'Kultura Breakz'` cambia el nombre de la emisora (inglés y español) y el artista y título de sus canciones en
+`data.rpf`, con el juego cerrado; `-Restore` lo deja como estaba.
 
 Limitación conocida: las frases del locutor original pueden seguir oyéndose por encima del stream.
