@@ -5,9 +5,14 @@
 //!   radioindex <audio.rpf> <station id> <out file>
 //!   radioindex find <audio.rpf> <hex bytes>        (which AWC holds these bytes)
 //!   radioindex add <audio.rpf> <index file> <awc offset>[,<awc offset>...]
+//!   radioindex mute <audio.rpf> <index file> <schedule.json> <station name>   (silence the station's DJ lines)
+//!   radioindex text <data.rpf> <schedule.json> <station name> --name N --artist A --title T   (see text.rs)
+//!   radioindex text-restore <data.rpf>
 //!
 //! Station ids and clip offsets come from SixFM's `app_stations.json`: the one `RADIOINDEX_STATIONS` names, else
 //! the one beside this program, else in the current folder.
+
+mod text;
 
 use radio_core::awc::{self, Awc};
 use std::collections::{HashMap, HashSet};
@@ -45,6 +50,9 @@ fn run() -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("find") if args.len() == 3 => return find(&args[1], &args[2]),
         Some("add") if args.len() == 4 => return add(&args[1], &args[2], &args[3]),
+        Some("mute") if args.len() == 5 => return mute(&args[1], &args[2], &args[3], &args[4]),
+        Some("text") => return text::patch(&args[1..]),
+        Some("text-restore") if args.len() == 2 => return text::restore(&args[1]),
         _ => {}
     }
     let json_path = std::env::var("RADIOINDEX_STATIONS").map(PathBuf::from).unwrap_or_else(|_| stations_json());
@@ -62,6 +70,9 @@ fn run() -> Result<(), String> {
             println!("\nusage: radioindex <audio.rpf> <station id> <out file>");
             println!("       radioindex find <audio.rpf> <hex bytes>          which AWC holds these bytes");
             println!("       radioindex add <audio.rpf> <index> <awc offset>[,...]  add whole AWC banks to an index");
+            println!("       radioindex mute <audio.rpf> <index> <schedule.json> <station>  silence the station's DJ lines");
+            println!("       radioindex text <data.rpf> <schedule.json> <station> --name N --artist A --title T");
+            println!("       radioindex text-restore <data.rpf>");
         }
         return Ok(());
     }
@@ -143,33 +154,55 @@ fn run() -> Result<(), String> {
 }
 
 /// An index file: `VRIX`, version 2, how many hashes are the station's own and how many shared, the hashes.
-fn save(path: &str, mut own: Vec<u64>, mut shared: Vec<u64>) -> Result<(), String> {
-    for v in [&mut own, &mut shared] {
+fn save(path: &str, own: Vec<u64>, shared: Vec<u64>) -> Result<(), String> {
+    save3(path, own, shared, Vec::new())
+}
+
+/// Version 3 when there are packets to silence: the counts of own, shared and silenced hashes, then the hashes.
+fn save3(path: &str, mut own: Vec<u64>, mut shared: Vec<u64>, mut mute: Vec<u64>) -> Result<(), String> {
+    for v in [&mut own, &mut shared, &mut mute] {
         v.sort_unstable();
         v.dedup();
     }
-    let mut out = b"VRIX\x02\0\0\0".to_vec();
-    for n in [own.len() as u64, shared.len() as u64].iter().chain(&own).chain(&shared) {
+    let (mut out, counts) = if mute.is_empty() {
+        (b"VRIX\x02\0\0\0".to_vec(), vec![own.len() as u64, shared.len() as u64])
+    } else {
+        (b"VRIX\x03\0\0\0".to_vec(), vec![own.len() as u64, shared.len() as u64, mute.len() as u64])
+    };
+    for n in counts.iter().chain(&own).chain(&shared).chain(&mute) {
         out.extend(n.to_le_bytes());
     }
     std::fs::write(path, out).map_err(|e| format!("{path}: {e}"))
 }
 
-/// An index file's hashes, the station's own and the shared (version 1 has no shared).
-fn load(path: &str) -> Result<(Vec<u64>, Vec<u64>), String> {
+/// An index file's hashes: the station's own, the shared and those to silence (version 1 has no shared, versions 1
+/// and 2 none to silence).
+fn load3(path: &str) -> Result<(Vec<u64>, Vec<u64>, Vec<u64>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let head = match bytes.get(..8) {
         Some(b"VRIX\x01\0\0\0") => 1,
         Some(b"VRIX\x02\0\0\0") => 2,
+        Some(b"VRIX\x03\0\0\0") => 3,
         _ => return Err(format!("{path}: not a radioindex file")),
     };
     let words: Vec<u64> = bytes[8..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
-    let own = words.first().map_or(0, |&n| n as usize);
-    let end = head + own;
-    if words.len() < end || (head == 1 && words.len() != end) || (head == 2 && words.len() != end + words[1] as usize) {
+    if words.len() < head {
         return Err(format!("{path}: truncated"));
     }
-    Ok((words[head..end].to_vec(), words[end..].to_vec()))
+    let counts: Vec<usize> = words[..head].iter().map(|&n| n as usize).collect();
+    if words.len() != head + counts.iter().sum::<usize>() {
+        return Err(format!("{path}: truncated"));
+    }
+    let mut at = head;
+    let mut part = |n: usize| {
+        let v = words[at..at + n].to_vec();
+        at += n;
+        v
+    };
+    let own = part(counts[0]);
+    let shared = part(counts.get(1).copied().unwrap_or(0));
+    let mute = part(counts.get(2).copied().unwrap_or(0));
+    Ok((own, shared, mute))
 }
 
 /// Every packet of every Opus data chunk of the AWC at `off`.
@@ -248,7 +281,7 @@ fn find(rpf: &str, hex: &str) -> Result<(), String> {
 }
 
 fn add(rpf: &str, index: &str, offsets: &str) -> Result<(), String> {
-    let (mut hashes, shared) = load(index)?;
+    let (mut hashes, shared, mute) = load3(index)?;
     let mut f = File::open(rpf).map_err(|e| format!("{rpf}: {e}"))?;
     let size = f.metadata().map_err(|e| e.to_string())?.len();
     let mut counts: HashMap<u64, u32> = HashMap::new();
@@ -266,5 +299,152 @@ fn add(rpf: &str, index: &str, offsets: &str) -> Result<(), String> {
     hashes.sort_unstable();
     hashes.dedup();
     println!("{index}: {before} -> {} hashes of its own", hashes.len());
-    save(index, hashes, shared)
+    save3(index, hashes, shared, mute)
+}
+
+/// An AWC bank's streams, read the way GTA-VI-RadioSimulator reads them (`AwcHeader.Parse`): the stream-info table
+/// is found by the invariant that it ends exactly at the data offset. Per stream: its ID and its 0x55 data chunk
+/// (size, offset from the bank).
+fn bank_streams(f: &mut File, base: u64) -> Result<Vec<(u32, Option<(u32, u32)>)>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut head = vec![0u8; 0x10];
+    f.seek(SeekFrom::Start(base)).map_err(|e| e.to_string())?;
+    f.read_exact(&mut head).map_err(|e| e.to_string())?;
+    if &head[..4] != b"ADAT" {
+        return Err(format!("no AWC bank at {base:#x}"));
+    }
+    let u32at = |d: &[u8], o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+    let (flags, cnt, doff) = (u32at(&head, 4), u32at(&head, 8), u32at(&head, 12) as usize);
+    let n = (cnt & 0x0FFF_FFFF) as usize;
+    if n == 0 || doff > 64 << 20 {
+        return Err(format!("bad AWC header at {base:#x}"));
+    }
+    let mut d = vec![0u8; doff];
+    f.seek(SeekFrom::Start(base)).map_err(|e| e.to_string())?;
+    f.read_exact(&mut d).map_err(|e| e.to_string())?;
+    let pre = if flags & 0x40_0000 != 0 { 4 } else { 0 }
+        + if flags & 0x1_0000 != 0 { 2 * n } else { 0 }
+        + if flags & 0x20_0000 != 0 { 4 + 4 * n } else { 0 };
+    let mut cands = vec![0x10 + pre];
+    cands.extend((0x10..(0x10 + 0x40 + 10 * n).min(doff)).step_by(2));
+    for o in cands {
+        if o + 4 * n > doff {
+            continue;
+        }
+        let tags: u64 = (0..n).map(|i| (u32at(&d, o + 4 * i) >> 29) as u64).sum();
+        if (o + 4 * n) as u64 + 8 * tags != doff as u64 {
+            continue;
+        }
+        let mut p = o + 4 * n;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let inf = u32at(&d, o + 4 * i);
+            let mut data = None;
+            for _ in 0..(inf >> 29) {
+                let q = u64::from_le_bytes(d[p..p + 8].try_into().unwrap());
+                p += 8;
+                if (q >> 56) as u8 == 0x55 && data.is_none() {
+                    data = Some((((q >> 28) & 0x0FFF_FFFF) as u32, (q & 0x0FFF_FFFF) as u32));
+                }
+            }
+            out.push((inf & 0x1FFF_FFFF, data));
+        }
+        return Ok(out);
+    }
+    Err(format!("AWC at {base:#x}: stream table not found"))
+}
+
+/// The Opus packets of one stream that is not streamed: 0x800 blocks of `[u16 length][packet]` until a zero length.
+fn single_packets(f: &mut File, base: u64, size: u32, off: u32) -> Result<Vec<Vec<u8>>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut d = vec![0u8; size as usize];
+    f.seek(SeekFrom::Start(base + off as u64)).map_err(|e| e.to_string())?;
+    f.read_exact(&mut d).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for blk in d.chunks(0x800) {
+        let mut o = 0;
+        while o + 2 <= blk.len() {
+            let len = u16::from_le_bytes([blk[o], blk[o + 1]]) as usize;
+            if len == 0 || o + 2 + len > blk.len() {
+                break;
+            }
+            out.push(blk[o + 2..o + 2 + len].to_vec());
+            o += 2 + len;
+        }
+    }
+    Ok(out)
+}
+
+/// The DJ lines of `station` in GTA-VI-RadioSimulator's `--export` file: every take of its general lines and of its
+/// songs' intros and outros, as (bank offset, stream ID).
+fn dj_lines(schedule: &str, station: &str) -> Result<Vec<(u64, u32)>, String> {
+    let text = std::fs::read_to_string(schedule).map_err(|e| format!("{schedule}: {e}"))?;
+    let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let stations = doc["stations"].as_object().ok_or("no \"stations\" in the schedule")?;
+    let st = stations
+        .iter()
+        .find(|(name, s)| name.eq_ignore_ascii_case(station) || s["label"].as_str() == Some(station))
+        .map(|(_, s)| s)
+        .ok_or_else(|| format!("no station {station} in {schedule}"))?;
+    let mut refs: Vec<&str> = Vec::new();
+    if let Some(lines) = st["dj"]["lines"].as_object() {
+        refs.extend(lines.values().filter_map(|v| v.as_array()).flatten().filter_map(|r| r.as_str()));
+    }
+    for song in st["songs"].as_array().into_iter().flatten() {
+        for k in ["intros", "outros"] {
+            refs.extend(song[k].as_array().into_iter().flatten().filter_map(|r| r.as_str()));
+        }
+    }
+    let mut out: Vec<(u64, u32)> = refs
+        .iter()
+        .filter_map(|r| {
+            let (b, i) = r.split_once(':')?;
+            Some((u64::from_str_radix(b, 16).ok()?, u32::from_str_radix(i, 16).ok()?))
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+fn mute(rpf: &str, index: &str, schedule: &str, station: &str) -> Result<(), String> {
+    let (own, shared, mut muted) = load3(index)?;
+    let lines = dj_lines(schedule, station)?;
+    if lines.is_empty() {
+        return Err(format!("{station} has no DJ lines in {schedule}"));
+    }
+    let mut f = File::open(rpf).map_err(|e| format!("{rpf}: {e}"))?;
+    let (mut ok, mut missing, mut packets) = (0usize, 0usize, 0usize);
+    let mut counts: HashMap<u64, u32> = HashMap::new();
+    let mut banks: HashMap<u64, Vec<(u32, Option<(u32, u32)>)>> = HashMap::new();
+    for &(bank, id) in &lines {
+        if !banks.contains_key(&bank) {
+            banks.insert(bank, bank_streams(&mut f, bank)?);
+        }
+        let Some(&(_, Some((size, off)))) = banks[&bank].iter().find(|(sid, _)| *sid == id & 0x1FFF_FFFF) else {
+            missing += 1;
+            eprintln!("line {bank:X}:{id:08X}: not in its bank");
+            continue;
+        };
+        let p = single_packets(&mut f, bank, size, off)?;
+        packets += p.len();
+        for p in p.iter().filter(|p| p.len() >= MIN_PACKET) {
+            *counts.entry(fnv64(p)).or_insert(0) += 1;
+        }
+        ok += 1;
+    }
+    if ok == 0 {
+        return Err("no DJ line could be read".into());
+    }
+    // Never silence the station's own sound.
+    let station_hashes: HashSet<u64> = own.iter().chain(&shared).copied().collect();
+    let before = muted.len();
+    muted.extend(counts.into_iter().filter(|&(h, c)| c < 3 && !station_hashes.contains(&h)).map(|(h, _)| h));
+    muted.sort_unstable();
+    muted.dedup();
+    println!(
+        "{station}: {ok} DJ lines read ({missing} not found), {packets} packets; {index}: {before} -> {} hashes to silence",
+        muted.len()
+    );
+    save3(index, own, shared, muted)
 }

@@ -15,6 +15,9 @@ param(
     [switch]$Trace,
     [switch]$Reindex,
     [switch]$Vodka,
+    # GTA-VI-RadioSimulator's export (RadioSim.exe --game <game> --export schedule.json): silences the station's DJ
+    # lines over the stream (needs the layer's patch of this version: VODKA's patch\vodka.patch).
+    [string]$Schedule,
     [switch]$Off,
     [string]$IndexDir = (Join-Path $env:LOCALAPPDATA 'gta6-live-radio')
 )
@@ -44,6 +47,12 @@ if ($Reindex -or -not (Test-Path $index)) {
     & $tool $rpf $Station "$index.part"
     if ($LASTEXITCODE) { throw "could not index $Station (list: $tool --list)" }
     Move-Item -Force "$index.part" $index
+}
+if ($Schedule) {
+    if (-not (Test-Path $Schedule)) { throw "no $Schedule (make it with: RadioSim.exe --game <game> --export $Schedule)" }
+    Write-Host "finding $Station's DJ lines, to silence them..." -ForegroundColor Cyan
+    & $tool mute $rpf $index $Schedule $Station
+    if ($LASTEXITCODE) { throw "could not read $Station's DJ lines" }
 }
 
 # 2) the stream: an AzuraCast page (https://host/public/<station>) is turned into its audio URL
