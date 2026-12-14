@@ -148,6 +148,34 @@ Tested by building VODKA's real `apu.rs` and `live_radio.rs` against stand-ins f
 calling the decoder as the game does: the station's stream is replaced from its fourth packet on, another sound playing
 alongside and a reused stream are left untouched, inline and on VODKA's decoding threads. Not yet run in the game.
 
+### VODKA without rebuilding it: the native mod
+
+Since v0.7, VODKA loads every `.dll` in the `mods` folder beside `vodka.exe` before it starts the game. `mod\` builds
+the live radio as one: **`kultura-breakz.dll`**. It keeps the **official** `vodka.exe`, so VODKA updates from its
+launcher as usual and the radio keeps working, with nothing to rebuild.
+
+```powershell
+# from this package's folder, with the game and the launcher closed (Rust and the Visual Studio C++ Build Tools)
+.\scripts\Install-VodkaMod.ps1 -Vodka "$env:LOCALAPPDATA\VODKA"
+# the station and the stream, once (the same settings as the patch; skip if already set)
+.\scripts\Set-LiveRadio.ps1 -Vodka -Game 'D:\GTA6' -Station radio_vice_city_fm -Url 'https://dagstreaming.com/public/kultura_breakz'
+```
+
+How: the mod waits for the game's image (VODKA maps it as `larp-image-<hash>.dll`), and once VODKA has bound its
+imports, before the game runs, it points three of its `xapu.dll` import slots (`XApuConnect`, `XApuDequeueResult`,
+`XApuDisconnect`: the console's Opus decoder, which VODKA implements) at functions of its own. Each calls VODKA's; each
+decoded packet then goes through the same live radio as the patch (`mod\src\live_radio.rs` is the patch's file, byte for
+byte), DJ lines included, before the game reads its samples. What it does goes to
+`%LOCALAPPDATA%\gta6-live-radio\kultura-breakz.log`.
+
+- **One or the other.** Under a `vodka.exe` built with the patch the mod stays off (it says so in its log);
+  `Install-VodkaMod.ps1` puts back the official `vodka.exe` (`vodka.exe.orig`) when it finds the patched one.
+- The launcher's **Mods** page lists it: switch it off there, or `Install-VodkaMod.ps1 -Vodka ... -Remove`.
+- If the game connects to the decoder before the mod is in place, the radio plays as usual and the log says so.
+- Tested on Linux: finding the import slots in a mapped image (prepared by VODKA or not, bound or not, with or without
+  lookup tables), and the results' samples (interleaved, deinterleaved, mono, unaligned) going through the live radio
+  in place. The Windows side builds; not yet run in the game.
+
 ## The DJ's lines (VODKA)
 
 The title plays its DJ's lines (song intros and outros, time of day, weather, the way into the adverts) as sounds of
@@ -272,6 +300,11 @@ copia un `vodka.exe` con la radio (guarda el original como `vodka.exe.orig`). De
 las variables `LARP_LIVE_RADIO_*` para tu usuario de Windows: cierra y vuelve a abrir el launcher de VODKA y juega
 como siempre. `-Vodka -Off` lo desactiva. Cada actualización de VODKA reemplaza `vodka.exe`: vuelve a ejecutar
 `Install-LiveRadio.ps1` tras actualizar.
+
+**VODKA sin recompilarlo (mod):** `.\scripts\Install-VodkaMod.ps1 -Vodka "$env:LOCALAPPDATA\VODKA"` compila
+`kultura-breakz.dll` y lo pone en la carpeta `mods` de VODKA, con el `vodka.exe` oficial (si estaba el parcheado, vuelve
+a poner `vodka.exe.orig`). Así VODKA se actualiza desde su launcher y la radio sigue funcionando sin compilar nada. Usa
+las mismas variables `LARP_LIVE_RADIO_*`; su registro está en `%LOCALAPPDATA%\gta6-live-radio\kultura-breakz.log`.
 
 **Frases del DJ (VODKA):** exporta la programación con GTA-VI-RadioSimulator (`RadioSim.exe --game <juego> --export
 schedule.json`) y añade `-Schedule schedule.json` a `Set-LiveRadio.ps1`: las frases del DJ de la emisora se silencian.

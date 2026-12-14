@@ -1,0 +1,10 @@
+[package]
+name = "larp-core"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "The one piece of VODKA's larp-core that live_radio.rs uses: its on/off switches."
+
+[lib]
+path = "src/lib.rs"
